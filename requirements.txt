@@ -2,5 +2,12 @@
 # For a CUDA build of PyTorch, follow https://pytorch.org/get-started/locally/
 torch>=2.1
 
+# Training: data preparation (scripts/prepare_data.py), train.py, and plots
+# (mirrors [project.optional-dependencies].train).
+numpy>=1.24
+tiktoken>=0.5
+datasets>=2.14
+matplotlib>=3.7
+
 # Tests (mirrors [project.optional-dependencies].dev).
 pytest>=7

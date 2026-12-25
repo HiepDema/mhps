@@ -1,0 +1,128 @@
+"""Compare training runs written by train.py.
+
+    python scripts/compare_runs.py runs/gpt2-mini runs/mhps-mini-mlp-t3
+    python scripts/compare_runs.py runs/* --plot runs/compare.png
+
+Prints two tables:
+    quality     parameters, tokens seen, final val and test loss, perplexity,
+                and next-token accuracy
+    efficiency  FLOPs per token (forward / training step), training throughput,
+                step time, achieved TFLOP/s, peak memory, inference latency
+                and throughput
+With --plot, also draws the validation loss against training tokens and
+training FLOPs (needs matplotlib).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+
+def describe(config: dict) -> str:
+    if config["class"] == "GPT2Config":
+        return "GPT-2"
+    variant = "MHPS-G" if config["variant"] == "global" else "MHPS-L"
+    desc = f"{variant} {config['init']} T={config['transition']}"
+    if config["transition"] == "t3":
+        desc += f" ({config['t3_alpha']})"
+    return desc
+
+
+def load_run(run_dir: Path) -> dict:
+    run = json.loads((run_dir / "run.json").read_text())
+    rows = [json.loads(line) for line in (run_dir / "log.jsonl").read_text().splitlines() if line]
+    run["evals"] = [r for r in rows if "val_loss" in r]
+    run["train"] = [r for r in rows if "train_loss" in r]
+    run["test"] = next((r for r in reversed(rows) if "test_loss" in r), {})
+    run["name"] = run_dir.name
+    return run
+
+
+def mean(values: list[float]) -> float:
+    return sum(values) / len(values) if values else math.nan
+
+
+def print_table(columns: list[tuple[str, int, str]], rows: list[list]) -> None:
+    """``columns`` holds (title, width, format spec); the first column is left-aligned."""
+    print("".join(f"{t:<{w}}" if i == 0 else f"{t:>{w}}" for i, (t, w, _) in enumerate(columns)))
+    print("-" * sum(w for _, w, _ in columns))
+    for row in rows:
+        print("".join(
+            f"{v:<{w}{f}}" if i == 0 else f"{v:>{w}{f}}" for i, ((_, w, f), v) in enumerate(zip(columns, row))
+        ))
+    print()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("runs", nargs="+", type=Path)
+    parser.add_argument("--plot", type=Path, help="save validation-loss plots to this file")
+    args = parser.parse_args()
+    runs = [load_run(d) for d in args.runs]
+    nan = math.nan
+
+    quality = []
+    for run in runs:
+        last, test = (run["evals"][-1] if run["evals"] else {}), run["test"]
+        quality.append([
+            f"{run['name']} ({describe(run['config'])})",
+            run["parameters"] / 1e6, run["parameters_non_embedding"] / 1e6, last.get("tokens", 0) / 1e6,
+            last.get("val_loss", nan), last.get("val_ppl", nan), 100 * last.get("val_acc", nan),
+            test.get("test_loss", nan), test.get("test_ppl", nan), 100 * test.get("test_acc", nan),
+        ])
+    print("Quality")
+    print_table(
+        [("run", 48, "s"), ("params M", 10, ".1f"), ("non-emb M", 11, ".1f"), ("tokens M", 10, ".0f"),
+         ("val loss", 10, ".4f"), ("val ppl", 9, ".2f"), ("val acc%", 10, ".2f"),
+         ("test loss", 11, ".4f"), ("test ppl", 10, ".2f"), ("test acc%", 11, ".2f")],
+        quality,
+    )
+
+    efficiency = []
+    for run in runs:
+        train = run["train"][1:] or run["train"]  # the first interval includes warmup/compilation
+        evals = run["evals"]
+        efficiency.append([
+            run["name"],
+            run["flops_per_token_forward"] / 1e9, run["flops_per_token_train"] / 1e9,
+            mean([r["tok_per_s"] for r in train]), mean([r["step_ms"] for r in train]),
+            mean([r["tflops"] for r in train]), max((r["peak_mem_gb"] for r in run["train"]), default=nan),
+            mean([r["latency_ms"] for r in evals]), mean([r["infer_tok_per_s"] for r in evals]),
+        ])
+    print("Efficiency (FLOPs per token; throughput, step time, latency averaged over the run)")
+    print_table(
+        [("run", 24, "s"), ("GFLOP fwd", 11, ".3f"), ("GFLOP train", 13, ".3f"), ("train tok/s", 13, ",.0f"),
+         ("ms/step", 10, ",.0f"), ("TFLOP/s", 9, ".2f"), ("mem GB", 8, ".1f"),
+         ("latency ms", 12, ".1f"), ("infer tok/s", 13, ",.0f")],
+        efficiency,
+    )
+
+    if args.plot:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        fig, (by_tokens, by_flops) = plt.subplots(1, 2, figsize=(12, 4.5), sharey=True)
+        for run in runs:
+            evals = [e for e in run["evals"] if e["step"] > 0]
+            label = f"{run['name']} ({describe(run['config'])})"
+            losses = [e["val_loss"] for e in evals]
+            by_tokens.plot([e["tokens"] / 1e6 for e in evals], losses, label=label)
+            by_flops.plot([e["flops"] / 1e15 for e in evals], losses, label=label)
+        by_tokens.set_xlabel("training tokens (M)")
+        by_flops.set_xlabel("training compute (PFLOP)")
+        by_tokens.set_ylabel("validation loss")
+        for ax in (by_tokens, by_flops):
+            ax.grid(alpha=0.3)
+        by_tokens.legend()
+        fig.tight_layout()
+        fig.savefig(args.plot, dpi=150)
+        print(f"saved {args.plot}")
+
+
+if __name__ == "__main__":
+    main()

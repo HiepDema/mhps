@@ -8,6 +8,7 @@ build/
 dist/
 
 # Experiments
+data/
 checkpoints/
 runs/
 wandb/

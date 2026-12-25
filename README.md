@@ -12,10 +12,13 @@ mhps/
 ├── mhps_latex.tex              # paper draft (ICML 2027 template)
 ├── mhps_design_proposals.tex   # design proposals for T and M
 ├── main.py                     # entry point: pick a configuration with CLI arguments
+├── train.py                    # training loop (same CLI arguments + training options)
 ├── pyproject.toml
 ├── requirements.txt
 ├── scripts/
-│   └── count_params.py         # parameter counts per preset (meta device)
+│   ├── count_params.py         # parameter counts per preset (meta device)
+│   ├── prepare_data.py         # download, split 70/20/10, tokenize FineWeb-Edu / WikiText-103
+│   └── compare_runs.py         # compare runs: table + validation-loss plot
 ├── src/mhps/
 │   ├── config.py               # BaseLMConfig (shared), MHPSConfig, GPT2Config
 │   ├── cli.py                  # add_model_args / config_from_args / build_model
@@ -43,16 +46,63 @@ mhps/
     ├── test_model.py           # MHPS
     ├── test_gpt2.py            # GPT-2 baseline + fairness checks
     ├── test_cli.py             # configuration selection
+    ├── test_train.py           # training loop, metrics, FLOPs, resume, data split/order, optimizer groups
     └── gpt2_reference.py       # port of nanoGPT used as numerical reference
 ```
 
 ## Installation
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[train,dev]"
 # or, without installing the package:
 pip install -r requirements.txt
 ```
+
+## Training: GPT-2 vs MHPS on FineWeb-Edu
+
+`gpt2-mini` has ~52M non-embedding parameters, so a compute-optimal budget is
+~1B tokens (20 tokens per parameter). The default dataset is the
+[FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu)
+`sample-10BT` subset; WikiText-103 (~120M tokens) is a quicker, classic
+perplexity benchmark, but a model of this size overfits it within a few epochs.
+
+```bash
+# 1. Split 70/20/10 by document and tokenize (GPT-2 BPE, uint16):
+#    data/fineweb-edu/{train,val,test}.bin, ~1B/286M/143M tokens, ~2.9 GB
+python scripts/prepare_data.py --dataset fineweb-edu --train-tokens 1000000000 --split 0.7 0.2 0.1
+# python scripts/prepare_data.py --dataset wikitext-103   # quick alternative (re-split 70/20/10)
+
+# 2. Train both models with identical data order, schedule, and evaluation batches
+python train.py --model gpt2 --preset gpt2-mini --out-dir runs/gpt2-mini
+python train.py --model mhps --preset gpt2-mini --init mlp_based --transition t3 --out-dir runs/mhps-mini-mlp-t3
+
+# 3. Compare (table + validation-loss curve)
+python scripts/compare_runs.py runs/gpt2-mini runs/mhps-mini-mlp-t3 --plot runs/compare.png
+```
+
+Defaults: 8 sequences x 1024 tokens x 16 accumulation steps = 131k tokens per
+step, 7500 steps (~1B tokens), AdamW (lr 6e-4 with 500 warmup steps and
+cosine decay to 6e-5, betas 0.9/0.95, weight decay 0.1 on Linear and Embedding
+weights only), gradient clipping at 1.0, bf16 autocast. A micro-batch of 8
+needs ~12-13 GB of VRAM for `gpt2-mini`; on a smaller GPU lower `--batch-size`
+and raise `--grad-accum` by the same factor, which keeps the tokens per step
+(and the comparison) unchanged. `--resume` continues from `<out-dir>/ckpt.pt`,
+and `--compile` enables `torch.compile`.
+
+Metrics, all written to `<out-dir>/log.jsonl`:
+
+| When | Metrics |
+|---|---|
+| every `--log-interval` steps | train loss, lr, grad norm, step time (ms), training throughput (tokens/s), achieved TFLOP/s, cumulative training FLOPs, peak memory |
+| every `--eval-interval` steps (val split) | loss, perplexity, next-token accuracy, inference latency (ms per forward pass on one `--seq-len` sequence), inference throughput (tokens/s at `--batch-size`) |
+| end of training (test split) | loss, perplexity, next-token accuracy |
+
+FLOPs per token (forward and training step) are counted once with
+`torch.utils.flop_counter`, including the attention matmuls, and stored in
+`run.json`. Validation and test use fixed random windows (`--eval-iters`,
+`--test-iters` micro-batches), identical for every run. `compare_runs.py`
+prints a quality table and an efficiency table, and `--plot` draws the
+validation loss against both training tokens and training FLOPs.
 
 ## Choosing a configuration
 
@@ -225,6 +275,7 @@ pytest
 python tests/test_model.py
 python tests/test_gpt2.py
 python tests/test_cli.py
+python tests/test_train.py
 ```
 
 `test_model.py` covers all combinations of variant, init, and head count.
