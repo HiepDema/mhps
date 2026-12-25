@@ -4,6 +4,10 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .venv/
+.cache/
+# Copy of scripts/run_experiment.sh downloaded into the checkout root, and its logs
+/run_experiment.sh
+/run_experiment_*.log
 build/
 dist/
 

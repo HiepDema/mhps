@@ -99,10 +99,16 @@ done and training resumes from its checkpoint, so after an interruption just
 run it again.
 
 ```bash
+mkdir -p /path/to/mhps && cd /path/to/mhps     # e.g. a shared/scratch filesystem
 curl -fsSL https://raw.githubusercontent.com/HiepDema/mhps/main/scripts/run_experiment.sh -o run_experiment.sh
 tmux new -s mhps 'bash run_experiment.sh'
-# results: ~/mhps/runs/compare.txt and ~/mhps/runs/compare.png
+# results: /path/to/mhps/runs/compare.txt and /path/to/mhps/runs/compare.png
 ```
+
+The repository is cloned into the current directory when it holds only the
+script (otherwise into `./mhps`, or set `REPO_DIR`). The virtualenv, data,
+runs, and all caches (pip, Hugging Face, matplotlib) stay inside it, so
+nothing is written to `$HOME`.
 
 Settings are environment variables (see the top of the script), e.g.
 `TRAIN_TOKENS=200000000 MAX_STEPS=1500` for a shorter experiment,

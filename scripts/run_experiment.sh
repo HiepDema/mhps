@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # End-to-end experiment on a Linux GPU server: GPT-2 vs MHPS on FineWeb-Edu.
 #
+#   mkdir -p /path/to/mhps && cd /path/to/mhps
 #   curl -fsSL https://raw.githubusercontent.com/HiepDema/mhps/main/scripts/run_experiment.sh -o run_experiment.sh
 #   tmux new -s mhps 'bash run_experiment.sh'       # or: nohup bash run_experiment.sh > /dev/null 2>&1 &
+#
+# Where the repository goes (REPO_DIR), unless set explicitly:
+#   * the checkout that contains this script, or the current directory if it is one;
+#   * otherwise the current directory itself, if it holds nothing but this script and its logs;
+#   * otherwise ./mhps.
+# Data, runs, the virtualenv, and all caches (pip, Hugging Face, matplotlib)
+# stay inside REPO_DIR, so nothing is written to $HOME.
 #
 # Steps (each one is skipped when already done, so after an interruption just
 # run the script again):
@@ -23,9 +31,32 @@ set -euo pipefail
 
 # --- Settings -----------------------------------------------------------------
 
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+stray_files() {  # stray_files DIR: entries other than this script and its logs
+    find "$1" -mindepth 1 -maxdepth 1 ! -name run_experiment.sh ! -name 'run_experiment_*.log' ! -name .git | head -1
+}
+
+default_repo_dir() {
+    local top
+    for dir in "$SCRIPT_DIR" "$PWD"; do
+        if top=$(git -C "$dir" rev-parse --show-toplevel 2> /dev/null) && [[ -f $top/train.py ]]; then
+            echo "$top"
+            return
+        fi
+    done
+    if [[ -z $(stray_files "$PWD") ]]; then
+        echo "$PWD"
+    else
+        echo "$PWD/mhps"
+    fi
+}
+
 REPO_URL=${REPO_URL:-https://github.com/HiepDema/mhps.git}
-REPO_DIR=${REPO_DIR:-$HOME/mhps}
+REPO_DIR=${REPO_DIR:-$(default_repo_dir)}
+REPO_DIR=$(mkdir -p "$REPO_DIR" && cd "$REPO_DIR" && pwd)  # absolute path
 BRANCH=${BRANCH:-main}
+CACHE_DIR=${CACHE_DIR:-$REPO_DIR/.cache}
 PYTHON=${PYTHON:-python3}          # interpreter used to create the virtualenv
 SETUP_VENV=${SETUP_VENV:-1}        # 0: install into and use the active Python environment
 TORCH_INDEX_URL=${TORCH_INDEX_URL:-}  # e.g. https://download.pytorch.org/whl/cu118
@@ -51,6 +82,14 @@ GPU_MHPS=${GPU_MHPS:-0}
 
 LOG_FILE=${LOG_FILE:-$PWD/run_experiment_$(date +%Y%m%d_%H%M%S).log}
 
+# Keep every cache out of $HOME (which may be missing or read-only on a cluster).
+export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$CACHE_DIR}
+export PIP_CACHE_DIR=${PIP_CACHE_DIR:-$CACHE_DIR/pip}
+export HF_HOME=${HF_HOME:-$CACHE_DIR/huggingface}
+export MPLCONFIGDIR=${MPLCONFIGDIR:-$CACHE_DIR/matplotlib}
+export TIKTOKEN_CACHE_DIR=${TIKTOKEN_CACHE_DIR:-$CACHE_DIR/tiktoken}
+export TORCHINDUCTOR_CACHE_DIR=${TORCHINDUCTOR_CACHE_DIR:-$CACHE_DIR/torchinductor}
+
 # --- Helpers ------------------------------------------------------------------
 
 exec > >(tee -a "$LOG_FILE") 2>&1
@@ -62,14 +101,24 @@ die() { log "ERROR: $*"; exit 1; }
 
 # --- 1. Repository ------------------------------------------------------------
 
-step "1/6 repository"
-if [[ -d $REPO_DIR/.git ]]; then
+step "1/6 repository: $REPO_DIR"
+if [[ -f $REPO_DIR/train.py ]] && git -C "$REPO_DIR" rev-parse -q --verify HEAD > /dev/null; then
     log "updating $REPO_DIR"
     git -C "$REPO_DIR" pull --ff-only origin "$BRANCH" || log "WARNING: git pull failed; using the existing checkout"
+elif [[ -n $(stray_files "$REPO_DIR") ]]; then
+    die "$REPO_DIR is not empty and not an mhps checkout; set REPO_DIR to an empty or new directory"
 else
-    git clone --branch "$BRANCH" "$REPO_URL" "$REPO_DIR"
+    # Empty, or only this script and its logs (or an interrupted clone): clone in
+    # place, since git clone needs an empty directory.
+    log "cloning $REPO_URL ($BRANCH) into $REPO_DIR"
+    git -C "$REPO_DIR" init -q
+    git -C "$REPO_DIR" remote add origin "$REPO_URL" 2> /dev/null || git -C "$REPO_DIR" remote set-url origin "$REPO_URL"
+    git -C "$REPO_DIR" fetch -q origin "$BRANCH"
+    git -C "$REPO_DIR" checkout -q -B "$BRANCH" --track "origin/$BRANCH"
 fi
 cd "$REPO_DIR"
+mkdir -p "$CACHE_DIR"
+log "caches in $CACHE_DIR"
 log "commit $(git rev-parse --short HEAD): $(git log -1 --format=%s)"
 
 # --- 2. Environment -----------------------------------------------------------
