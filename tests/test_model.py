@@ -154,6 +154,79 @@ def test_initial_hidden_is_zero_with_variant_shape() -> None:
     assert h_local.shape == (2, 5, 4, 8) and not h_local.any()
 
 
+def _readout_configs():
+    for transition, n_heads in itertools.product(("t1", "t2", "t3"), (1, 4)):
+        yield _config(transition=transition, n_heads=n_heads, t2_gate_rank=4)
+    yield _config(transition="t3", t3_alpha="static")
+
+
+def test_readout_transitions_forward_backward_and_causality() -> None:
+    torch.manual_seed(0)
+    for cfg in _readout_configs():
+        model = MHPSModel(cfg)
+        ids = torch.randint(0, VOCAB, (2, 10))
+        out = model(ids, labels=ids)
+        out.loss.backward()
+        for name, param in model.named_parameters():
+            assert param.grad is not None, f"{name} received no gradient ({cfg.transition})"
+
+        model.eval()
+        perturbed = ids.clone()
+        perturbed[:, -1] = (ids[:, -1] + 1) % VOCAB
+        with torch.no_grad():
+            a, b = model(ids).logits, model(perturbed).logits
+        assert torch.allclose(a[:, :-1], b[:, :-1], atol=1e-5), cfg.transition
+
+
+def test_readout_transitions_update_the_streams() -> None:
+    torch.manual_seed(0)
+    for cfg in _readout_configs():
+        transition = MHPSModel(cfg).blocks[0].transition
+        shape = (1, 5, cfg.n_heads, cfg.head_dim)
+        p = AttentionStreams(torch.randn(shape), torch.randn(shape), torch.randn(shape))
+        out = transition(p, torch.randn(1, 5, cfg.d_model))
+        assert all(s.shape == shape for s in out), cfg.transition
+        assert not torch.allclose(out.q, p.q), cfg.transition
+
+
+def test_t3_reduces_to_t1_at_initialization() -> None:
+    torch.manual_seed(0)
+    t1 = MHPSModel(_config(transition="t1")).eval()
+    ids = torch.randint(0, VOCAB, (2, 10))
+    for alpha in ("static", "dynamic"):
+        t3 = MHPSModel(_config(transition="t3", t3_alpha=alpha)).eval()
+        missing, unexpected = t3.load_state_dict(t1.state_dict(), strict=False)
+        assert not unexpected and all(k.endswith(("alpha", "alpha_proj")) for k in missing), missing
+        with torch.no_grad():
+            assert torch.allclose(t1(ids).logits, t3(ids).logits, atol=1e-6), alpha
+
+
+def test_t2_gate_starts_close_to_pass_through() -> None:
+    cfg = _config(transition="t2", t2_gate_rank=4, t2_gate_bias=4.0)
+    transition = MHPSModel(cfg).blocks[0].transition
+    assert torch.all(transition.gate_bias == 4.0), "post_init overwrote the gate bias"
+    shape = (1, 5, cfg.n_heads, cfg.head_dim)
+    p = AttentionStreams(torch.randn(shape), torch.randn(shape), torch.randn(shape))
+    with torch.no_grad():
+        out = transition(p, torch.zeros(1, 5, cfg.d_model))
+    assert torch.allclose(out.q, p.q, atol=0.05 * p.q.abs().max())
+
+
+def test_readout_parameter_counts() -> None:
+    """T1 adds ln_1 (2D) + c_attn (3D^2 + 3D); T2 adds the rank-k gate; T3 adds alpha."""
+    d_model, n_heads, n_layers, rank = 32, 4, 2, 4
+
+    def extra(**overrides) -> int:
+        base = MHPSModel(_config()).num_parameters()
+        return (MHPSModel(_config(**overrides)).num_parameters() - base) // n_layers
+
+    t1 = 3 * d_model**2 + 5 * d_model
+    assert extra(transition="t1") == t1
+    assert extra(transition="t2", t2_gate_rank=rank) == t1 + 3 * d_model * rank + 3 * rank + 3 * rank * d_model + 3 * d_model
+    assert extra(transition="t3", t3_alpha="static") == t1 + 9 * n_heads
+    assert extra(transition="t3", t3_alpha="dynamic") == t1 + 9 * n_heads * d_model
+
+
 def test_config_validation() -> None:
     _expect_raises(ValueError, lambda: _config(d_model=30, n_heads=4))
     _expect_raises(ValueError, lambda: MHPSModel(_config())(torch.zeros(1, 65, dtype=torch.long)))
@@ -162,6 +235,10 @@ def test_config_validation() -> None:
     _expect_raises(ValueError, lambda: _config(init_activations=("gelu", "silu", "swish")))
     _expect_raises(ValueError, lambda: MHPSModel(_config(transition="missing")))
     _expect_raises(ValueError, lambda: MHPSModel(_config(variant="local", mixing="missing")))
+    for transition in ("t1", "t2", "t3"):
+        _expect_raises(ValueError, lambda: MHPSModel(_config(variant="local", transition=transition)))
+    _expect_raises(ValueError, lambda: _config(t2_gate_rank=0))
+    _expect_raises(ValueError, lambda: _config(t3_alpha="learned"))
 
 
 if __name__ == "__main__":

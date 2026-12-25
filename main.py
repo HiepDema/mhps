@@ -1,7 +1,8 @@
 """Main entry point: choose a configuration from the command line and build the model.
 
 Examples:
-    python main.py --model mhps --variant global --init distinct --transition identity
+    python main.py --model mhps --variant global --init distinct --transition t1
+    python main.py --model mhps --variant global --transition t3 --t3-alpha dynamic
     python main.py --model mhps --variant local --init mlp_based --mixing identity --preset gpt2
     python main.py --model gpt2 --preset gpt2-medium
     python main.py --help

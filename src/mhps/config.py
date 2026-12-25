@@ -12,6 +12,7 @@ from typing import Literal
 
 Variant = Literal["global", "local"]
 StreamInit = Literal["distinct", "mlp_based"]
+T3Alpha = Literal["static", "dynamic"]
 
 INIT_ACTIVATIONS = ("gelu", "silu", "relu", "tanh")
 DEFAULT_INIT_ACTIVATIONS = ("gelu", "silu", "relu")  # phi_Q, phi_K, phi_V
@@ -86,12 +87,21 @@ class MHPSConfig(BaseLMConfig):
     transition: str = "identity"
     mixing: str = "identity"
 
+    # Options of the MHPS-G transitions T2 and T3 (ignored by the others).
+    t2_gate_rank: int = 64  # k, rank of the gate A^r B^r
+    t2_gate_bias: float = 2.0  # initial gate bias; sigmoid(2) ~ 0.88 keeps the streams close to pass-through
+    t3_alpha: T3Alpha = "dynamic"  # "static": learned per head; "dynamic": token-dependent
+
     def __post_init__(self) -> None:
         super().__post_init__()
         if self.variant not in ("global", "local"):
             raise ValueError(f"variant must be 'global' or 'local', got {self.variant!r}")
         if self.init not in ("distinct", "mlp_based"):
             raise ValueError(f"init must be 'distinct' or 'mlp_based', got {self.init!r}")
+        if self.t2_gate_rank < 1:
+            raise ValueError(f"t2_gate_rank must be positive, got {self.t2_gate_rank}")
+        if self.t3_alpha not in ("static", "dynamic"):
+            raise ValueError(f"t3_alpha must be 'static' or 'dynamic', got {self.t3_alpha!r}")
         self.init_activations = tuple(self.init_activations)
         if len(self.init_activations) != 3:
             raise ValueError("init_activations must contain one activation per role (Q, K, V)")

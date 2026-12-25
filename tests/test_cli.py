@@ -67,8 +67,29 @@ def test_mlp_based_options() -> None:
     assert isinstance(model.embedding.q.act, torch.nn.Tanh)
 
 
+def test_transition_options() -> None:
+    from mhps.transitions.readout import CrossStreamTransition, GatedResidualTransition, ResidualReadTransition
+
+    expected = {"t1": ResidualReadTransition, "t2": GatedResidualTransition, "t3": CrossStreamTransition}
+    for name, cls in expected.items():
+        model = build_model(config_from_args(_parse([*SMALL, "--transition", name])))
+        assert all(type(block.transition) is cls for block in model.blocks), name
+        assert model(torch.randint(0, 97, (1, 8))).logits.shape == (1, 8, 97)
+
+    config = config_from_args(_parse([*SMALL, "--transition", "t2", "--t2-gate-rank", "8", "--t2-gate-bias", "3"]))
+    assert (config.t2_gate_rank, config.t2_gate_bias) == (8, 3.0)
+    assert build_model(config).blocks[0].transition.gate_up.in_features == 8
+
+    config = config_from_args(_parse([*SMALL, "--transition", "t3", "--t3-alpha", "static"]))
+    assert config.t3_alpha == "static"
+    assert build_model(config).blocks[0].transition.alpha.shape == (4, 3, 3)
+
+
 def test_invalid_choices_are_rejected() -> None:
-    for argv in (["--init", "shared"], ["--variant", "hybrid"], ["--transition", "missing"], ["--model", "llama"]):
+    for argv in (
+        ["--init", "shared"], ["--variant", "hybrid"], ["--transition", "missing"], ["--model", "llama"],
+        ["--t3-alpha", "learned"],
+    ):
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 _parse(argv)

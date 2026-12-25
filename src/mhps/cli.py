@@ -25,6 +25,7 @@ from .config import (
     GPT2Config,
     MHPSConfig,
     StreamInit,
+    T3Alpha,
     Variant,
 )
 from .mixing import MIXINGS
@@ -66,6 +67,12 @@ def add_model_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     )
     mhps.add_argument("--transition", choices=sorted(TRANSITIONS), default="identity", help="transition function T")
     mhps.add_argument("--mixing", choices=sorted(MIXINGS), default="identity", help="cross-head mixing M (local only)")
+    mhps.add_argument("--t2-gate-rank", type=int, default=64, help="rank k of the T2 gate")
+    mhps.add_argument("--t2-gate-bias", type=float, default=2.0, help="initial T2 gate bias (> 0: close to pass-through)")
+    mhps.add_argument(
+        "--t3-alpha", choices=get_args(T3Alpha), default="dynamic",
+        help="T3 stream mixing: static (learned per head) or dynamic (token-dependent)",
+    )
     return parser
 
 
@@ -92,6 +99,9 @@ def config_from_args(args: argparse.Namespace) -> BaseLMConfig:
         init_activations=tuple(args.init_activations),
         transition=args.transition,
         mixing=args.mixing,
+        t2_gate_rank=args.t2_gate_rank,
+        t2_gate_bias=args.t2_gate_bias,
+        t3_alpha=args.t3_alpha,
         **shared,
     )
 

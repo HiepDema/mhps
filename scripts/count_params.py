@@ -16,19 +16,21 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from mhps import PRESETS, GPT2Config, GPT2Model, MHPSConfig, MHPSModel  # noqa: E402
+from mhps.transitions import TRANSITIONS  # noqa: E402
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--vocab-size", type=int, default=50257)
-    parser.add_argument("--transition", default="identity")
+    parser.add_argument("--transition", choices=sorted(TRANSITIONS), default="identity")
     parser.add_argument("--mixing", default="identity")
     args = parser.parse_args()
+    variants = TRANSITIONS[args.transition].variants
 
     print(f"{'preset':<13}{'model':<26}{'total':>11}{'non-embedding':>16}")
     for name, sizes in PRESETS.items():
         rows = [("GPT-2", lambda: GPT2Model(GPT2Config(vocab_size=args.vocab_size, **sizes)))]
-        for variant in ("global", "local"):
+        for variant in variants:
             for init in ("distinct", "mlp_based"):
                 cfg = MHPSConfig(
                     vocab_size=args.vocab_size,

@@ -33,7 +33,8 @@ mhps/
 │   │   └── norm.py             # LayerNorm (global or per-head affine)
 │   ├── transitions/            # transition function T
 │   │   ├── base.py             # Transition interface + registry
-│   │   └── identity.py         # placeholder (P_l = P_{l-1})
+│   │   ├── identity.py         # placeholder (P_l = P_{l-1})
+│   │   └── readout.py          # T1, T2, T3 (MHPS-G)
 │   └── mixing/                 # cross-head mixing function M (MHPS-L only)
 │       ├── base.py             # Mixing interface + registry
 │       └── identity.py         # placeholder (H_l = H̄_l)
@@ -62,11 +63,24 @@ choices:
 | `--variant` | `global`, `local` | MHPS-G or MHPS-L |
 | `--init` | `distinct`, `mlp_based` | $E^Q, E^K, E^V$, or a shared embedding + $\mathrm{MLP}_Q, \mathrm{MLP}_K, \mathrm{MLP}_V$ |
 | `--init-mlp-hidden`, `--init-activations` | int; 3 of `gelu`, `silu`, `relu`, `tanh` | options of `mlp_based` |
-| `--transition` | registered names | transition function $\mathcal{T}$ |
+| `--transition` | `identity`, `t1`, `t2`, `t3` (registered names) | transition function $\mathcal{T}$ |
+| `--t2-gate-rank`, `--t2-gate-bias` | int (default 64); float (default 2.0) | rank $k$ and initial bias of the T2 gate |
+| `--t3-alpha` | `static`, `dynamic` (default) | T3 stream-mixing matrix $\alpha$: learned per head, or token-dependent |
 | `--mixing` | registered names | cross-head mixing $\mathcal{M}$ (`local` only) |
 
+T1, T2, and T3 are the MHPS-G designs of `mhps_design_proposals.tex`
+(`src/mhps/transitions/readout.py`) and require `--variant global`:
+
+| `--transition` | Update of $S^r_{\ell,i}$ |
+|---|---|
+| `t1` | $S^r_{\ell-1,i} + [\mathrm{Norm}(H_{\ell-1}) W^r_\ell]_i$ |
+| `t2` | $[G^r_\ell]_i \odot S^r_{\ell-1,i} + (1-[G^r_\ell]_i) \odot [\mathrm{Norm}(H_{\ell-1}) W^r_\ell]_i$, low-rank gate $G^r_\ell$ |
+| `t3` | $\sum_{r'} \alpha^{rr'}_{\ell,i} S^{r'}_{\ell-1,i} + [\mathrm{Norm}(H_{\ell-1}) W^r_\ell]_i$, equal to T1 at initialization |
+
 ```bash
-python main.py --model mhps --variant global --init distinct --transition identity
+python main.py --model mhps --variant global --init distinct --transition t1
+python main.py --model mhps --variant global --transition t2 --t2-gate-rank 32 --t2-gate-bias 2.0
+python main.py --model mhps --variant global --transition t3 --t3-alpha dynamic
 python main.py --model mhps --variant local --init mlp_based --mixing identity --preset gpt2
 python main.py --model gpt2 --preset gpt2
 python main.py --help
@@ -156,8 +170,11 @@ units equals the baseline's $4D$.
 Without $\mathcal{T}$ (the identity placeholder), MHPS-G has exactly
 $L(3D^2 - D)$ fewer non-embedding parameters than GPT-2: it drops `c_attn`
 ($3D^2 + 3D$) and `ln_1` ($2D$), and adds three stream LayerNorms ($6D$). A
-transition such as T1 adds back $3D^2$ per layer. Run
-`python scripts/count_params.py` for the counts of every preset; there,
+transition such as T1 adds back $3D^2$ per layer: it reads $H$ through its own
+`ln_1` and `c_attn`, exactly like GPT-2, so MHPS-G + T1 has only the $6D$ of
+the stream LayerNorms more per layer. T2 adds $6Dk$ for the gate and T3 adds
+$9N$ (static) or $9ND$ (dynamic). Run
+`python scripts/count_params.py [--transition t1]` for the counts of every preset; there,
 "non-embedding" excludes `wte`/`wpe`/$E^r$ but includes the untied LM head.
 
 ## Adding a transition or mixing function
@@ -209,7 +226,9 @@ python tests/test_cli.py
 
 `test_model.py` covers all combinations of variant, init, and head count.
 It checks output shapes, gradient flow to every parameter, causality, and that
-MHPS-L heads interact only through $\mathcal{M}$. `test_gpt2.py` checks the
+MHPS-L heads interact only through $\mathcal{M}$. For T1-T3 it also checks
+causality, parameter counts, that T3 equals T1 at initialization, and that
+the T2 gate starts close to pass-through. `test_gpt2.py` checks the
 baseline against nanoGPT, the GPT-2 initialization in both models, and that
 the components shared with MHPS are identical, with a parameter difference
 equal to exactly the MHPS design. `test_cli.py` checks that every argument

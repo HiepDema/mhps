@@ -27,6 +27,8 @@ class Transition(nn.Module, ABC):
           convolutions), so the model stays causal.
     """
 
+    variants: tuple[str, ...] = ("global", "local")  # MHPS variants this design supports
+
     def __init__(self, config: MHPSConfig, layer_idx: int) -> None:
         super().__init__()
         self.config = config
@@ -59,4 +61,8 @@ def build_transition(config: MHPSConfig, layer_idx: int) -> Transition:
         raise ValueError(
             f"unknown transition {config.transition!r}; registered: {sorted(TRANSITIONS)}"
         ) from None
+    if config.variant not in cls.variants:
+        raise ValueError(
+            f"transition {config.transition!r} supports variant {list(cls.variants)}, got {config.variant!r}"
+        )
     return cls(config, layer_idx)
