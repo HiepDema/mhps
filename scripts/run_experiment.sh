@@ -150,16 +150,34 @@ fi
 "$PY" -m pip install -q -r requirements.txt
 log "python: $PY"
 
-"$PY" - <<'EOF'
+cuda_ok() { "$PY" -W ignore -c 'import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)' 2> /dev/null; }
+
+# The default PyPI wheel targets the newest CUDA and may need a newer driver than
+# the server has. In that case, reinstall torch from the PyTorch index with the
+# newest CUDA build the driver supports ("CUDA Version" in nvidia-smi).
+driver_cuda=$(nvidia-smi 2> /dev/null | sed -n 's/.*CUDA Version: *\([0-9]*\)\.\([0-9]*\).*/\1\2/p' | head -1 || true)
+if [[ -z $TORCH_INDEX_URL && -n $driver_cuda ]] && ! cuda_ok; then
+    log "torch $("$PY" -c 'import torch; print(torch.__version__)' 2> /dev/null) does not run on this driver (CUDA ${driver_cuda:0:-1}.${driver_cuda: -1}); trying matching builds"
+    for tag in 132 130 129 128 126 124 121 118; do
+        (( tag <= driver_cuda )) || continue
+        log "installing torch from https://download.pytorch.org/whl/cu$tag"
+        "$PY" -m pip uninstall -q -y torch
+        if "$PY" -m pip install -q torch --index-url "https://download.pytorch.org/whl/cu$tag" && cuda_ok; then
+            break
+        fi
+    done
+fi
+
+"$PY" -W ignore - <<'EOF' || true
 import torch
 print(f"torch {torch.__version__}, CUDA available: {torch.cuda.is_available()}")
-for i in range(torch.cuda.device_count()):
-    p = torch.cuda.get_device_properties(i)
-    print(f"  cuda:{i} {p.name}, {p.total_memory / 2**30:.0f} GB")
 if torch.cuda.is_available():
+    for i in range(torch.cuda.device_count()):
+        p = torch.cuda.get_device_properties(i)
+        print(f"  cuda:{i} {p.name}, {p.total_memory / 2**30:.0f} GB")
     print(f"  bf16 supported: {torch.cuda.is_bf16_supported()}")
 EOF
-if ! "$PY" -c 'import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)'; then
+if ! cuda_ok; then
     command -v nvidia-smi > /dev/null && nvidia-smi || true
     [[ $ALLOW_CPU == 1 ]] || die "no CUDA GPU visible to PyTorch; check the driver (nvidia-smi), set TORCH_INDEX_URL to a matching CUDA build, or ALLOW_CPU=1"
     log "WARNING: training on CPU"
