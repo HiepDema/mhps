@@ -1,0 +1,389 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage[capitalize,noabbrev]{cleveref}
+
+\title{MHPS: Design Proposals for the Transition Function $\mathcal{T}$\\
+and the Cross-Head Mixing Function $\mathcal{M}$}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Notation and Design Principles}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+We follow the notation of the main paper. $T$ is the sequence length, $D$ the
+hidden dimension, $N$ the number of heads, and $d=D/N$ the head dimension.
+At layer $\ell$, head $i$ holds the attention streams
+$\mathcal{P}_{\ell,i}=(S_{\ell,i}^{Q},S_{\ell,i}^{K},S_{\ell,i}^{V})$ with
+$S_{\ell,i}^{r}\in\mathbb{R}^{T\times d}$. MHPS-G keeps a global hidden stream
+$H_{\ell}\in\mathbb{R}^{T\times D}$, and MHPS-L keeps local hidden streams
+$H_{\ell,i}\in\mathbb{R}^{T\times d}$. For a $D$-dimensional tensor $X$, we
+write $[X]_i\in\mathbb{R}^{T\times d}$ for its $i$-th contiguous
+$d$-dimensional segment along the feature dimension.
+
+All designs below satisfy three requirements.
+\begin{enumerate}
+    \item \textbf{Layer-wise parallelism.} Within a layer, the transitions of
+    all roles $r\in\{Q,K,V\}$ and all heads $i$ depend only on the state at
+    layer $\ell-1$. They are therefore mutually independent and can be fused
+    into a single (batched) matrix multiplication.
+    \item \textbf{Token-wise computation.} Every operation acts on each token
+    independently, or through a causal convolution. Causality is preserved
+    without additional masking, and all computations parallelize over $T$.
+    \item \textbf{Residual persistence.} Each stream is updated additively,
+    $S_{\ell}^{r}=S_{\ell-1}^{r}+\Delta_{\ell}^{r}$, or through a convex gate,
+    so that it keeps its functional identity across depth and provides a
+    direct gradient path to the embeddings.
+\end{enumerate}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Transition Function $\mathcal{T}$}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{T1: Residual Read from the Hidden Stream (MHPS-G)}
+\label{sec:t1}
+
+Each stream accumulates a linear read-out of the normalized hidden stream:
+\begin{equation}
+    S_{\ell,i}^{r}
+    =
+    S_{\ell-1,i}^{r}
+    +
+    \left[
+        \operatorname{Norm}(H_{\ell-1})\,W_{\ell}^{r}
+    \right]_i,
+    \qquad
+    W_{\ell}^{r}\in\mathbb{R}^{D\times D}.
+    \label{eq:t1}
+\end{equation}
+The three matrices are concatenated as
+$[W_{\ell}^{Q}\,|\,W_{\ell}^{K}\,|\,W_{\ell}^{V}]\in\mathbb{R}^{D\times 3D}$,
+so the transition of all roles and heads is a single GEMM. Its cost and
+parameter count are identical to the QKV projection of a vanilla Transformer,
+which makes MHPS-G parameter-matched to the baseline by construction.
+
+Unrolling \cref{eq:t1} gives
+$S_{\ell}^{r}=S_{0}^{r}+\sum_{k=0}^{\ell-1}\operatorname{Norm}(H_{k})W_{k+1}^{r}$.
+Whereas a vanilla Transformer recomputes $Q_\ell=H_{\ell-1}W_{\ell}^{Q}$ from
+scratch at every layer, MHPS accumulates the role-specific updates. Since
+$H_0=\mathbf{0}$, the first layer attends directly over the role-specific
+embeddings, $S_1^{r}=S_0^{r}$.
+
+\textit{Limitation.} The streams exchange information only indirectly,
+through $H$.
+
+\subsection{T2: Gated Residual Transition (MHPS-G)}
+\label{sec:t2}
+
+A token-wise, channel-wise gate decides which part of each stream is
+retained and which part is overwritten:
+\begin{equation}
+\begin{aligned}
+    U_{\ell}^{r} &= \operatorname{Norm}(H_{\ell-1})\,W_{\ell}^{r},\\
+    G_{\ell}^{r} &= \sigma\!\left(
+        \operatorname{Norm}(H_{\ell-1})\,A_{\ell}^{r}B_{\ell}^{r}
+    \right),\\
+    S_{\ell,i}^{r}
+    &=
+    \left[G_{\ell}^{r}\right]_i\odot S_{\ell-1,i}^{r}
+    +
+    \left(1-\left[G_{\ell}^{r}\right]_i\right)\odot
+    \left[U_{\ell}^{r}\right]_i,
+\end{aligned}
+\label{eq:t2}
+\end{equation}
+where $A_{\ell}^{r}\in\mathbb{R}^{D\times k}$ and
+$B_{\ell}^{r}\in\mathbb{R}^{k\times D}$ form a low-rank gate with
+$k\ll D$. The read-out $U$ and the first gate factor share the same input and
+are fused into one GEMM of size $D\times(3D+3k)$. Initializing the gate bias
+to a positive value makes the streams close to pass-through at the start of
+training.
+
+\subsection{T3: Cross-Stream Mixing (MHPS-G, recommended)}
+\label{sec:t3}
+
+T3 extends T1 with an explicit, nearly free exchange among the query, key,
+and value streams of each head:
+\begin{equation}
+    S_{\ell,i}^{r}
+    =
+    \sum_{r'\in\{Q,K,V\}}
+    \alpha_{\ell,i}^{r r'}\,S_{\ell-1,i}^{r'}
+    +
+    \left[
+        \operatorname{Norm}(H_{\ell-1})\,W_{\ell}^{r}
+    \right]_i,
+    \label{eq:t3}
+\end{equation}
+where $\alpha_{\ell,i}\in\mathbb{R}^{3\times 3}$ is a per-head stream-mixing
+matrix. We consider two parameterizations.
+\begin{itemize}
+    \item \textbf{Static:} $\alpha_{\ell,i}$ is a learnable parameter,
+    initialized to the identity.
+    \item \textbf{Dynamic (token-dependent):}
+    \begin{equation}
+        \alpha_{\ell,i,t}
+        =
+        I_3
+        +
+        \operatorname{reshape}_{3\times 3}\!
+        \left(
+            \tanh\!\left(
+                \left[\operatorname{Norm}(H_{\ell-1})\,W_{\ell}^{\alpha}\right]_{t,i}
+            \right)
+        \right),
+        \qquad
+        W_{\ell}^{\alpha}\in\mathbb{R}^{D\times 9N},
+    \end{equation}
+    with $W_{\ell}^{\alpha}$ initialized to zero, so that T3 reduces to T1 at
+    initialization. If training is unstable, $\alpha$ can be constrained to be
+    doubly stochastic, as in manifold-constrained hyper-connections.
+\end{itemize}
+
+Cross-head communication does not require mixing over the full
+$\mathcal{P}_{\ell-1}$, which would cost $9D^2$ per layer: $H_{\ell-1}$
+already aggregates all heads through the concatenated attention output and
+$W^{O}$. T3 is therefore a special case of the general transition
+$\mathcal{T}_{\ell,i}^{r}(\mathcal{P}_{\ell-1},H_{\ell-1})$ in which the
+direct dependence on $\mathcal{P}_{\ell-1}$ is restricted to
+$\mathcal{P}_{\ell-1,i}$. The additional cost is $9N$ scalars per token
+(static) or one $D\times 9N$ GEMM (dynamic), both negligible.
+
+\subsection{T-L: Per-Head Transition (MHPS-L)}
+\label{sec:tl}
+
+In MHPS-L, head $i$ only observes $(\mathcal{P}_{\ell-1,i},H_{\ell-1,i})$.
+We concatenate its four streams and apply a head-specific projection:
+\begin{equation}
+\begin{aligned}
+    X_{\ell-1,i}
+    &=
+    \operatorname{Norm}\!\left(
+        \left[
+            S_{\ell-1,i}^{Q}\,|\,
+            S_{\ell-1,i}^{K}\,|\,
+            S_{\ell-1,i}^{V}\,|\,
+            H_{\ell-1,i}
+        \right]
+    \right)
+    \in\mathbb{R}^{T\times 4d},\\
+    \left[
+        \Delta_{\ell,i}^{Q}\,|\,
+        \Delta_{\ell,i}^{K}\,|\,
+        \Delta_{\ell,i}^{V}
+    \right]
+    &=
+    X_{\ell-1,i}\,W_{\ell,i},
+    \qquad
+    W_{\ell,i}\in\mathbb{R}^{4d\times 3d},\\
+    S_{\ell,i}^{r}
+    &=
+    S_{\ell-1,i}^{r}+\Delta_{\ell,i}^{r}.
+\end{aligned}
+\label{eq:tl}
+\end{equation}
+All heads are computed by one batched GEMM
+(\texttt{einsum('bthk,hkj->bthj')}). The gate of T2 can be added in the same
+per-head manner.
+
+\subsection{Optional: Local Token Mixing}
+
+For any of the above designs, a short depthwise causal convolution with
+kernel size $3$--$4$ can be applied to the update before it is added to the
+stream:
+\begin{equation}
+    S_{\ell,i}^{r}
+    =
+    S_{\ell-1,i}^{r}
+    +
+    \operatorname{CausalConv1D}_{\ell}^{r}\!\left(\Delta_{\ell,i}^{r}\right).
+\end{equation}
+This lets the streams aggregate information from neighboring tokens, in the
+spirit of Canon layers and Mamba-style short convolutions, while remaining
+fully parallel over $T$.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Cross-Head Mixing Function $\mathcal{M}$ (MHPS-L)}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+In MHPS-L, $\mathcal{M}_{\ell}$ maps the intermediate local hidden states
+$(\overline{H}_{\ell,1},\ldots,\overline{H}_{\ell,N})$ to
+$(H_{\ell,1},\ldots,H_{\ell,N})$. Every design below is residual and is
+initialized to the identity map.
+
+\subsection{M1: Head-Mixing Matrix}
+\label{sec:m1}
+
+\begin{equation}
+    H_{\ell,i}
+    =
+    \sum_{j=1}^{N}\beta_{\ell,ij}\,\overline{H}_{\ell,j},
+    \qquad
+    \beta_{\ell}\in\mathbb{R}^{N\times N},
+    \quad
+    \beta_{\ell}\leftarrow I_N\ \text{at initialization}.
+    \label{eq:m1}
+\end{equation}
+This costs only $N^2$ parameters, similar to talking-heads attention.
+However, the same coefficient is applied to all channels, so information at
+channel $c$ of one head can only reach channel $c$ of another head.
+
+\subsection{M2: Channel Shuffle with Block-Diagonal Mixing (recommended)}
+\label{sec:m2}
+
+Assume $N$ divides $d$, and reshape each $\overline{H}_{\ell,j}$ into $N$
+groups of $d/N$ channels, denoted $\overline{H}_{\ell,j}^{(g)}$ for
+$g\in\{1,\ldots,N\}$. A parameter-free permutation $\Pi$ exchanges groups
+across heads, so that the $j$-th group of head $i$ after shuffling is the
+$i$-th group of head $j$:
+\begin{equation}
+    \left(\Pi\overline{H}_{\ell}\right)_{i}^{(j)}
+    =
+    \overline{H}_{\ell,j}^{(i)}.
+\end{equation}
+A head-specific projection then mixes the shuffled channels:
+\begin{equation}
+    H_{\ell,i}
+    =
+    \overline{H}_{\ell,i}
+    +
+    \left(\Pi\overline{H}_{\ell}\right)_{i}W_{\ell,i}^{M},
+    \qquad
+    W_{\ell,i}^{M}\in\mathbb{R}^{d\times d},
+    \quad
+    W_{\ell,i}^{M}\leftarrow\mathbf{0}\ \text{at initialization}.
+    \label{eq:m2}
+\end{equation}
+After shuffling, each head receives channels from every other head. Combined
+with the head-specific operations already present in the layer
+($W_{\ell,i}^{O}$ and $\operatorname{FFN}_{\ell,i}$), the block-diagonal
+$\rightarrow$ permutation $\rightarrow$ block-diagonal pattern forms a
+Monarch-type structured matrix, which achieves full cross-head mixing at
+$O(D^2/N)$ parameters instead of $O(D^2)$. All heads are mixed by one
+batched GEMM.
+
+\subsection{M3: Token-Wise Attention Across Heads}
+\label{sec:m3}
+
+At each token $t$, the $N$ local hidden states are treated as a set of $N$
+vectors of dimension $d$, and an unmasked attention is applied across them:
+\begin{equation}
+\begin{aligned}
+    \overline{\mathbf{h}}_{t}
+    &=
+    \left(\overline{H}_{\ell,1,t},\ldots,\overline{H}_{\ell,N,t}\right)
+    \in\mathbb{R}^{N\times d},\\
+    \mathbf{h}_{t}
+    &=
+    \overline{\mathbf{h}}_{t}
+    +
+    \operatorname{Softmax}\!\left(
+        \frac{
+            (\overline{\mathbf{h}}_{t}W_{\ell}^{q})
+            (\overline{\mathbf{h}}_{t}W_{\ell}^{k})^{\top}
+        }{\sqrt{d}}
+    \right)
+    \overline{\mathbf{h}}_{t}W_{\ell}^{v},
+\end{aligned}
+\label{eq:m3}
+\end{equation}
+where $W_{\ell}^{q},W_{\ell}^{k},W_{\ell}^{v}\in\mathbb{R}^{d\times d}$ are
+shared across heads and $W_{\ell}^{v}$ is zero-initialized. The mixing is
+content-dependent, costs $O(N^2d)$ per token, and is parallel over all
+tokens. Since attention is only across heads at the same position,
+causality is preserved.
+
+\subsection{M4: Dense Mixing (Upper-Bound Ablation)}
+\label{sec:m4}
+
+\begin{equation}
+    \left(H_{\ell,1},\ldots,H_{\ell,N}\right)
+    =
+    \left(\overline{H}_{\ell,1},\ldots,\overline{H}_{\ell,N}\right)
+    +
+    \operatorname{Concat}\!\left(
+        \overline{H}_{\ell,1},\ldots,\overline{H}_{\ell,N}
+    \right)W_{\ell}^{M},
+    \qquad
+    W_{\ell}^{M}\in\mathbb{R}^{D\times D},
+    \label{eq:m4}
+\end{equation}
+where the output is split back into $N$ segments of dimension $d$. This
+allows unrestricted cross-head mixing at a cost of $D^2$ parameters per
+layer and serves as an upper bound for M1--M3.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Parameter Accounting}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\Cref{tab:params} lists the per-layer parameters, assuming an FFN expansion
+ratio of $4$ and ignoring normalization and bias parameters.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Model & QKV / $\mathcal{T}$ & $W^{O}$ & FFN & $\mathcal{M}$ \\
+\midrule
+Vanilla Transformer & $3D^2$ & $D^2$ & $8D^2$ & -- \\
+MHPS-G + T1 & $3D^2$ & $D^2$ & $8D^2$ & -- \\
+MHPS-G + T2 & $3D^2+6Dk$ & $D^2$ & $8D^2$ & -- \\
+MHPS-G + T3 (dynamic) & $3D^2+9ND$ & $D^2$ & $8D^2$ & -- \\
+MHPS-L + T-L & $12D^2/N$ & $D^2/N$ & $8D^2/N$ &
+    M1: $N^2$; M2: $D^2/N$; M3: $3d^2$; M4: $D^2$ \\
+\bottomrule
+\end{tabular}
+\caption{Per-layer parameter count.}
+\label{tab:params}
+\end{table}
+
+MHPS-G with T1 or T3 is parameter-matched to the vanilla Transformer.
+In contrast, MHPS-L has roughly $21D^2/N$ parameters per layer, i.e., about
+$N/2$ times fewer than the baseline at the same $D$. Fair comparisons must
+therefore match the parameter count, e.g., by increasing $D$ or the FFN
+expansion ratio of MHPS-L.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Optional: Overlapping $\mathcal{T}$ with the FFN}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+In all designs above, $\mathcal{T}_{\ell}$ reads $H_{\ell-1}$, which is only
+available after $\operatorname{FFN}_{\ell-1}$. If $\mathcal{T}_{\ell}$ instead
+reads the post-attention state $\widetilde{H}_{\ell-1}$,
+\begin{equation}
+    S_{\ell,i}^{r}
+    =
+    \mathcal{T}_{\ell,i}^{r}
+    \left(\mathcal{P}_{\ell-1},\widetilde{H}_{\ell-1}\right),
+\end{equation}
+then $\mathcal{T}_{\ell}$ and $\operatorname{FFN}_{\ell-1}$ can run
+concurrently, similar to the parallel attention--FFN block of GPT-J and PaLM.
+This roughly halves the sequential depth of the network and is a natural
+ablation.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Recommended Configurations}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\begin{itemize}
+    \item \textbf{MHPS-G.} Main: T3 with dynamic $\alpha$
+    (\cref{sec:t3}). Ablations: T1 (\cref{sec:t1}) and T3 with the gate of
+    T2 (\cref{sec:t2}).
+    \item \textbf{MHPS-L.} Main: T-L (\cref{sec:tl}) with M2
+    (\cref{sec:m2}). Ablations: M1 as the cheapest option (\cref{sec:m1}),
+    M3 as the content-dependent option (\cref{sec:m3}), and M4 as the upper
+    bound (\cref{sec:m4}).
+    \item \textbf{Both variants.} Optional causal convolution on the updates,
+    and the $\mathcal{T}$--FFN overlap.
+\end{itemize}
+
+\end{document}

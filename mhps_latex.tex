@@ -1,0 +1,624 @@
+%%%%%%%% ICML 2027 EXAMPLE LATEX SUBMISSION FILE %%%%%%%%%%%%%%%%%
+
+\documentclass{article}
+
+% Recommended, but optional, packages for figures and better typesetting:
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{booktabs} % for professional tables
+
+% hyperref makes hyperlinks in the resulting PDF.
+% If your build breaks (sometimes temporarily if a hyperlink spans a page)
+% please comment out the following usepackage line and replace
+% \usepackage{icml2027} with \usepackage[nohyperref]{icml2027} below.
+\usepackage{hyperref}
+
+
+% Attempt to make hyperref and algorithmic work together better:
+\newcommand{\theHalgorithm}{\arabic{algorithm}}
+
+% Use the following line for the initial blind version submitted for review:
+\usepackage{icml2027}
+
+% For preprint, use
+% \usepackage[preprint]{icml2027}
+
+% If accepted, instead use the following line for the camera-ready submission:
+% \usepackage[accepted]{icml2027}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage{amsthm}
+
+
+% if you use cleveref..
+\usepackage[capitalize,noabbrev]{cleveref}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% THEOREMS
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{assumption}[theorem]{Assumption}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+% Todonotes is useful during development; simply uncomment the next line
+%    and comment out the line below the next line to turn off comments
+%\usepackage[disable,textsize=tiny]{todonotes}
+\usepackage[textsize=tiny]{todonotes}
+
+% The \icmltitle you define below is probably too long as a header.
+% Therefore, a short form for the running title is supplied here:
+\icmltitlerunning{Submission and Formatting Instructions for ICML 2027}
+
+\begin{document}
+
+\twocolumn[
+  \icmltitle{Multi-Head Persistent Streams (MHPS)}
+
+  % It is OKAY to include author information, even for blind submissions: the
+  % style file will automatically remove it for you unless you've provided
+  % the [accepted] option to the icml2027 package.
+
+  % List of affiliations: The first argument should be a (short) identifier you
+  % will use later to specify author affiliations Academic affiliations
+  % should list Department, University, City, Region, Country Industry
+  % affiliations should list Company, City, Region, Country
+
+  % You can specify symbols, otherwise they are numbered in order. Ideally, you
+  % should not use this facility. Affiliations will be numbered in order of
+  % appearance and this is the preferred way.
+  \icmlsetsymbol{equal}{*}
+
+  \begin{icmlauthorlist}
+    \icmlauthor{Firstname1 Lastname1}{equal,yyy}
+    \icmlauthor{Firstname2 Lastname2}{equal,yyy,comp}
+    \icmlauthor{Firstname3 Lastname3}{comp}
+    \icmlauthor{Firstname4 Lastname4}{sch}
+    \icmlauthor{Firstname5 Lastname5}{yyy}
+    \icmlauthor{Firstname6 Lastname6}{sch,yyy,comp}
+    \icmlauthor{Firstname7 Lastname7}{comp}
+    %\icmlauthor{}{sch}
+    \icmlauthor{Firstname8 Lastname8}{sch}
+    \icmlauthor{Firstname8 Lastname8}{yyy,comp}
+    %\icmlauthor{}{sch}
+    %\icmlauthor{}{sch}
+  \end{icmlauthorlist}
+
+  \icmlaffiliation{yyy}{Department of XXX, University of YYY, Location, Country}
+  \icmlaffiliation{comp}{Company Name, Location, Country}
+  \icmlaffiliation{sch}{School of ZZZ, Institute of WWW, Location, Country}
+
+  \icmlcorrespondingauthor{Firstname1 Lastname1}{first1.last1@xxx.edu}
+  \icmlcorrespondingauthor{Firstname2 Lastname2}{first2.last2@www.uk}
+
+  % You may provide any keywords that you find helpful for describing your
+  % paper; these are used to populate the "keywords" metadata in the PDF but
+  % will not be shown in the document
+  \icmlkeywords{Machine Learning, ICML}
+
+  \vskip 0.3in
+]
+
+% this must go after the closing bracket ] following \twocolumn[ ...
+
+% This command actually creates the footnote in the first column listing the
+% affiliations and the copyright notice. The command takes one argument, which
+% is text to display at the start of the footnote. The \icmlEqualContribution
+% command is standard text for equal contribution. Remove it (just {}) if you
+% do not need this facility.
+
+% Use ONE of the following lines. DO NOT remove the command.
+% If you have no special notice, KEEP empty braces:
+\printAffiliationsAndNotice{}  % no special notice (required even if empty)
+% Or, if applicable, use the standard equal contribution text:
+% \printAffiliationsAndNotice{\icmlEqualContribution}
+
+\begin{abstract}
+    
+\end{abstract}
+
+\section{Introduction}
+
+The vanilla Transformer adopts a uniform mechanism for constructing queries (Q), keys (K), and values (V), deriving all three through independent linear projections of a shared hidden representation at each layer. However, these representations serve fundamentally distinct functional roles: queries specify what information to retrieve, keys determine how information is matched and addressed, and values encode the content to be retrieved and aggregated. Despite this functional distinction, all three representations rely on a common, fixed-dimensional hidden stream to preserve and propagate their underlying information across depth. This architectural constraint may introduce a representational bottleneck, forcing heterogeneous, role-specific information to compete for shared representational capacity and potentially leading to information interference and redundant reconstruction across layers.
+
+In this work, we address the aforementioned limitations by introducing Multi-Head Persistent Streams (MHPS). Instead of repeatedly projecting queries, keys, and values from a shared hidden representation, MHPS maintains three dedicated streams for Q, K, and V across depth, alongside one or more hidden (H) streams used to produce the final logits. Each stream follows its own initialization and update pathway, allowing it to specialize according to its functional role while exchanging information with other streams throughout the forward pass. We introduce two variants of MHPS: MHPS-G (Global) and MHPS-L (Local). In particular, MHPS-G maintains a single global H stream shared across all attention heads whereas MHPS-L assigns a dedicated local H stream to each head, enabling cross-head communication among these local hidden representations.
+
+\section{Preliminaries}
+
+
+\section{Methodology}
+
+\subsection{Architecture Overview}
+
+The complete state at depth $\ell$ is denoted by
+\begin{equation}
+    \mathcal{S}_{\ell}
+    =
+    \left(
+        S_{\ell}^{Q},
+        S_{\ell}^{K},
+        S_{\ell}^{V},
+        H_{\ell}
+    \right).
+\end{equation}
+
+As $\ell$ progresses from $0$ to $L$, these states form 
+four distinct persistent streams, which we refer to as 
+the \textit{query stream}, \textit{key stream}, 
+\textit{value stream}, and \textit{hidden stream}, 
+respectively, each following its own transition pathway 
+across network depth. At layer $\ell$, $S_{\ell}^{Q}$, 
+$S_{\ell}^{K}$, and $S_{\ell}^{V}$ directly serve as the 
+queries, keys, and values for the attention computation, 
+respectively. Meanwhile, $H_{\ell}$ integrates attention 
+outputs and feed-forward transformations to build the 
+network's contextual representations, with the final 
+hidden state $H_L$ used to compute the output logits.
+
+The model progressively evolves these states across 
+$L$ layers:
+\begin{equation}
+    \mathcal{S}_{0}
+    \rightarrow
+    \mathcal{S}_{1}
+    \rightarrow
+    \cdots
+    \rightarrow
+    \mathcal{S}_{L}.
+\end{equation}
+
+Each stream maintains its functional identity across 
+depth while being able to exchange information with other streams 
+through learnable transition functions. This design 
+aims to enable role specialization, enhance cross-layer 
+information propagation, and reduce reliance on 
+repeated QKV reconstruction.
+
+
+\subsection{Streams Initialization}
+\label{sec:init}
+
+Let $X=(x_1,\ldots,x_T)$ denote an input sequence of 
+length $T$, and let $D$ denote the model's hidden dimension.
+
+Unlike vanilla Transformers, MHPS initializes its 
+hidden stream H as a zero tensor in both variants:
+\begin{equation}
+    H_0 = \mathbf{0}.
+\end{equation}
+
+The initial token information is instead encoded directly into the query, key, and value streams. To reflect their distinct functional roles, MHPS initializes each token with three role-specific embedding vectors.
+
+We consider two initialization strategies.
+
+\paragraph{Independent Embedding Initialization.}
+
+Each functional stream is associated with a dedicated 
+learnable embedding matrix:
+\begin{equation}
+    E^r \in \mathbb{R}^{|\mathcal{V}|\times D},
+    \qquad r\in\{Q,K,V\},
+\end{equation}
+where $|\mathcal{V}|$ denotes the vocabulary size.
+
+For each input token $x_t$, the corresponding streams 
+are initialized independently:
+\(S_{0,t}^{Q} = E^{Q}[x_t], \quad S_{0,t}^{K} = E^{K}[x_t], \quad S_{0,t}^{V} = E^{V}[x_t].\)
+
+This formulation requires three embedding vectors per token, compared to only one in the vanilla Transformer. Since the embedding matrix contains a large number of parameters due to the large vocabulary size, this additional parameter overhead is more manageable in large models.
+
+\paragraph{Shared Embedding with Role-Specific Transformations.}
+
+Alternatively, we employ a shared token embedding for small model:
+\begin{equation}
+    e_t = E[x_t],
+\end{equation}
+followed by three independently parameterized MLPs:
+\(S_{0,t}^{Q} = \operatorname{MLP}_{Q}(e_t), \quad S_{0,t}^{K} = \operatorname{MLP}_{K}(e_t), \quad S_{0,t}^{V} = \operatorname{MLP}_{V}(e_t).\)
+
+Each MLP is defined as
+\begin{equation}
+    \operatorname{MLP}_{r}(e)
+    =
+    \phi_r(eW_{r,1}+b_{r,1})W_{r,2}+b_{r,2},
+\end{equation}
+where $\phi_r$ denotes a role-specific activation 
+function, with distinct activation functions assigned 
+to the three streams.
+
+
+\subsection{Transition Function}
+
+Let
+\begin{equation}
+    \mathcal{P}_{\ell}
+    =
+    \left(
+        S_{\ell}^{Q},
+        S_{\ell}^{K},
+        S_{\ell}^{V}
+    \right)
+\end{equation}
+denote the collection of attention streams at depth 
+$\ell$.
+
+A general state transition can be expressed as
+\begin{equation}
+    S_{\ell}^{r}
+    =
+    \mathcal{T}_{\ell}^{r}
+    \left(
+        \mathcal{P}_{\ell-1},
+        H_{\ell-1}
+    \right),
+    \qquad r\in\{Q,K,V\}.
+    \label{eq:transition}
+\end{equation}
+
+\subsection{One-Head Stream Architecture}
+
+We first introduce the single-head formulation of MHPS.
+At layer $\ell$, the attention streams $\mathcal{P}_{\ell}$
+are first obtained from $(\mathcal{P}_{\ell-1}, H_{\ell-1})$
+via \cref{eq:transition}.
+Following the pre-normalization principle of modern
+Transformers, each persistent attention stream is
+independently normalized before the attention computation:
+\begin{equation}
+\label{eq:norm}
+\begin{aligned}
+    Q_\ell &= \operatorname{Norm}_\ell^Q(S_\ell^Q),\\
+    K_\ell &= \operatorname{Norm}_\ell^K(S_\ell^K),\\
+    V_\ell &= \operatorname{Norm}_\ell^V(S_\ell^V).
+\end{aligned}
+\end{equation}
+Unlike vanilla Transformers, this formulation directly constructs attention representations from persistent streams without
+additional QKV projections from hidden representation.
+
+When rotary positional embeddings are employed, 
+positional information is incorporated as
+\begin{equation}
+    \widehat{Q}_{\ell}
+    =
+    \operatorname{RoPE}(Q_{\ell}),
+    \qquad
+    \widehat{K}_{\ell}
+    =
+    \operatorname{RoPE}(K_{\ell}).
+    \label{eq:rope}
+\end{equation}
+
+The attention output is computed using standard 
+scaled dot-product attention:
+\begin{equation}
+    A_{\ell}
+    =
+    \operatorname{Softmax}
+    \left(
+        \frac{
+            \widehat{Q}_{\ell}
+            \widehat{K}_{\ell}^{\top}
+        }{\sqrt{D}}
+        + M
+    \right)V_{\ell},
+    \label{eq:attn}
+\end{equation}
+where $M$ denotes the causal attention mask.
+
+The resulting attention output is integrated into 
+the hidden stream through a residual connection:
+\begin{equation}
+    \widetilde{H}_{\ell}
+    =
+    H_{\ell-1}+A_{\ell}W_{\ell}^{O},
+    \label{eq:residual}
+\end{equation}
+where $W_{\ell}^{O}\in\mathbb{R}^{D\times D}$ denotes the
+output projection.
+
+Similar to vanilla Transformer, the hidden representation is subsequently
+updated by a feed-forward network:
+\begin{equation}
+    \label{eq:ffn}
+    H_{\ell}
+    =
+    \widetilde{H}_{\ell}
+    +
+    \operatorname{FFN}_{\ell}
+    \left(
+        \operatorname{Norm}(\widetilde{H}_{\ell})
+    \right).
+\end{equation}
+
+The updated hidden stream provides contextual feedback 
+for the attention stream transitions at the next layer.
+
+After $L$ layers, the output logits are obtained from 
+the final hidden representation:
+\begin{equation}
+    Z
+    =
+    \operatorname{Norm}(H_L)W_{\mathrm{LM}},
+    \label{eq:logits}
+\end{equation}
+where $W_{\mathrm{LM}}\in\mathbb{R}^{D\times|\mathcal{V}|}$
+denotes the language modeling head.
+
+
+\subsection{Multi-Head Stream Architecture}
+
+We extend the single-head formulation by maintaining 
+multiple sets of persistent attention streams in 
+parallel. Let $N$ denote the number of attention heads 
+and $d=D/N$ the dimension of each head.
+
+Each attention head $i$ maintains its own query, key, 
+and value streams, i.e. there are 3 unique streams in each head:
+\begin{equation}
+    \mathcal{P}_{\ell,i}
+    =
+    \left(
+        S_{\ell,i}^{Q},
+        S_{\ell,i}^{K},
+        S_{\ell,i}^{V}
+    \right),
+    \qquad i\in\{1,\ldots,N\},
+\end{equation}
+where
+\begin{equation}
+    S_{\ell,i}^{r}\in\mathbb{R}^{T\times d},
+    \qquad r\in\{Q,K,V\}.
+\end{equation}
+
+The initial per-head streams are obtained by partitioning
+the $D$-dimensional initial streams $S_{0}^{r}$ from
+\cref{sec:init} into $N$ contiguous $d$-dimensional
+segments along the feature dimension:
+\begin{equation}
+    S_{0}^{r}
+    =
+    \operatorname{Concat}
+    \left(
+        S_{0,1}^{r},
+        \ldots,
+        S_{0,N}^{r}
+    \right),
+    \qquad r\in\{Q,K,V\},
+\end{equation}
+so that head $i$ is initialized with the $i$-th segment
+$S_{0,i}^{r}\in\mathbb{R}^{T\times d}$. Hence, the
+initialization strategies in \cref{sec:init} remain
+unchanged in the multi-head setting.
+
+The collection of attention streams across all heads at layer $\ell$
+is denoted by
+\begin{equation}
+    \mathcal{P}_{\ell}
+    =
+    \left(
+        \mathcal{P}_{\ell,1},
+        \ldots,
+        \mathcal{P}_{\ell,N}
+    \right).
+\end{equation}
+
+
+In both variants, each head computes attention
+independently on its own streams. Following
+\cref{eq:norm,eq:rope}, the attention streams of head $i$
+are independently normalized and rotary-encoded to obtain
+$\widehat{Q}_{\ell,i}$, $\widehat{K}_{\ell,i}$, and
+$V_{\ell,i}$. The attention output of head $i$ is then
+\begin{equation}
+    A_{\ell,i}
+    =
+    \operatorname{Softmax}
+    \left(
+        \frac{
+            \widehat{Q}_{\ell,i}
+            \widehat{K}_{\ell,i}^{\top}
+        }{\sqrt{d}}
+        + M
+    \right)V_{\ell,i}
+    \in\mathbb{R}^{T\times d},
+    \label{eq:mh-attn}
+\end{equation}
+where the scaling factor $\sqrt{d}$ replaces $\sqrt{D}$
+in \cref{eq:attn}, since each head operates on
+$d$-dimensional streams.
+
+\subsubsection{MHPS-G (Global)}
+
+MHPS-G maintains a single global hidden stream shared
+by all attention heads. The complete model state at layer $\ell$ is
+\begin{equation}
+    \mathcal{S}_{\ell}
+    =
+    \left(
+        \mathcal{P}_{\ell,1},
+        \ldots,
+        \mathcal{P}_{\ell,N},
+        H_{\ell}
+    \right),
+\end{equation}
+where $H_{\ell}\in\mathbb{R}^{T\times D}$ and
+$H_{0}=\mathbf{0}$.
+
+At layer $\ell$, the attention streams of each head $i$
+are first updated from the attention streams of all heads
+and the global hidden stream at the previous layer:
+\begin{equation}
+    S_{\ell,i}^{r}
+    =
+    \mathcal{T}_{\ell,i}^{r}
+    \left(\mathcal{P}_{\ell-1}, H_{\ell-1}\right),
+    \quad r\in\{Q,K,V\}.
+\end{equation}
+Each head then computes its attention output $A_{\ell,i}$
+via \cref{eq:mh-attn}. These outputs are concatenated
+along the feature dimension:
+\begin{equation}
+    A_{\ell}
+    =
+    \operatorname{Concat}
+    \left(A_{\ell,1},\ldots,A_{\ell,N}\right)
+    \in\mathbb{R}^{T\times D}.
+\end{equation}
+The global hidden stream is then updated following
+\cref{eq:residual,eq:ffn} without modification, where
+$W_{\ell}^{O}\in\mathbb{R}^{D\times D}$ and
+$\operatorname{FFN}_{\ell}$ operate on the full hidden
+dimension $D$. The output logits are computed from $H_L$
+as in \cref{eq:logits}.
+
+\subsubsection{MHPS-L (Local)}
+
+Unlike MHPS-G, MHPS-L maintains a dedicated local hidden
+stream for each attention head. The complete model state
+at layer $\ell$ is
+\begin{equation}
+    \mathcal{S}_{\ell}
+    =
+    \left(
+        (\mathcal{P}_{\ell,1}, H_{\ell,1}),
+        \ldots,
+        (\mathcal{P}_{\ell,N}, H_{\ell,N})
+    \right),
+\end{equation}
+where $H_{\ell,i}\in\mathbb{R}^{T\times d}$ and
+$H_{0,i}=\mathbf{0}$. Consequently, all per-head
+computations in MHPS-L operate on dimension $d$ rather
+than $D$.
+
+At layer $\ell$, each head $i$ first updates its
+attention streams using only its own attention streams
+and local hidden stream at the previous layer:
+\begin{equation}
+    S_{\ell,i}^{r}
+    =
+    \mathcal{T}_{\ell,i}^{r}
+    \left(\mathcal{P}_{\ell-1,i}, H_{\ell-1,i}\right),
+    \quad r\in\{Q,K,V\}.
+\end{equation}
+Each head then computes its attention output $A_{\ell,i}$
+via \cref{eq:mh-attn}, which is integrated into its local
+hidden stream through a head-specific output projection
+and feed-forward network:
+\begin{equation}
+\begin{aligned}
+    \widetilde{H}_{\ell,i}
+    &=
+    H_{\ell-1,i}+A_{\ell,i}W_{\ell,i}^{O},\\
+    \overline{H}_{\ell,i}
+    &=
+    \widetilde{H}_{\ell,i}
+    +
+    \operatorname{FFN}_{\ell,i}
+    \left(
+        \operatorname{Norm}(\widetilde{H}_{\ell,i})
+    \right),
+\end{aligned}
+\end{equation}
+where $W_{\ell,i}^{O}\in\mathbb{R}^{d\times d}$ and
+$\operatorname{FFN}_{\ell,i}:\mathbb{R}^{d}\to\mathbb{R}^{d}$
+are parameterized independently for each head, and
+$\overline{H}_{\ell,i}$ denotes an intermediate local
+hidden state.
+
+The intermediate local hidden states then interact through
+a cross-head mixing function $\mathcal{M}_{\ell}$:
+\begin{equation}
+\begin{aligned}
+    &(H_{\ell,1},\ldots,H_{\ell,N})\\
+    &\quad=
+    \mathcal{M}_{\ell}
+    \left(
+        \overline{H}_{\ell,1},
+        \ldots,
+        \overline{H}_{\ell,N}
+    \right).
+\end{aligned}
+\end{equation}
+Since neither the transition nor the hidden-stream update
+involves other heads, $\mathcal{M}_{\ell}$ is the only
+pathway for cross-head information exchange, while
+preserving the individual identities of the local hidden
+streams.
+
+After $L$ layers, the local hidden streams are concatenated
+along the feature dimension to compute the output logits:
+\begin{equation}
+    Z
+    =
+    \operatorname{Norm}
+    \left(
+        \operatorname{Concat}
+        \left(H_{L,1},\ldots,H_{L,N}\right)
+    \right)W_{\mathrm{LM}},
+\end{equation}
+where $W_{\mathrm{LM}}\in\mathbb{R}^{D\times|\mathcal{V}|}$.
+
+
+\section*{Accessibility}
+
+\section*{Software and Data}
+
+% Acknowledgements should only appear in the accepted version.
+\section*{Acknowledgements}
+
+\section*{AI Disclosure Statement}
+
+\section*{Impact Statement}
+
+% In the unusual situation where you want a paper to appear in the
+% references without citing it in the main text, use \nocite
+\nocite{langley00}
+
+\bibliography{example_paper}
+\bibliographystyle{icml2027}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% APPENDIX
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\newpage
+\appendix
+\onecolumn
+\section{You \emph{can} have an appendix here.}
+
+You can have as much text here as you want. The main body must be at most $8$
+pages long. For the final version, one more page can be added. If you want, you
+can use an appendix like this one.
+
+The $\mathtt{\backslash onecolumn}$ command above can be kept in place if you
+prefer a one-column appendix, or can be removed if you prefer a two-column
+appendix.  Apart from this possible change, the style (font size, spacing,
+margins, page numbering, etc.) should be kept the same as the main body.
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\end{document}
+
+% This document was modified from the file originally made available by
+% Pat Langley and Andrea Danyluk for ICML-2K. This version was created
+% by Iain Murray in 2018, and modified by Alexandre Bouchard in
+% 2019 and 2021 and by Csaba Szepesvari, Gang Niu and Sivan Sabato in 2022.
+% Modified again in 2023 and 2024 by Sivan Sabato and Jonathan Scarlett.
+% Previous contributors include Dan Roy, Lise Getoor and Tobias
+% Scheffer, which was slightly modified from the 2010 version by
+% Thorsten Joachims & Johannes Fuernkranz, slightly modified from the
+% 2009 version by Kiri Wagstaff and Sam Roweis's 2008 version, which is
+% slightly modified from Prasad Tadepalli's 2007 version which is a
+% lightly changed version of the previous year's version by Andrew
+% Moore, which was in turn edited from those of Kristian Kersting and
+% Codrina Lauth. Alex Smola contributed to the algorithmic style files.

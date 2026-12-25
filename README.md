@@ -1,0 +1,217 @@
+# MHPS: Multi-Head Persistent Streams
+
+PyTorch implementation of Multi-Head Persistent Streams. Instead of re-projecting
+queries, keys, and values from a shared hidden state at every layer, MHPS keeps
+dedicated **query, key, and value streams** across depth, alongside one or more
+**hidden streams** used to produce the logits. The baseline is GPT-2.
+
+## Repository layout
+
+```
+mhps/
+├── mhps_latex.tex              # paper draft (ICML 2027 template)
+├── mhps_design_proposals.tex   # design proposals for T and M
+├── main.py                     # entry point: pick a configuration with CLI arguments
+├── pyproject.toml
+├── scripts/
+│   └── count_params.py         # parameter counts per preset (meta device)
+├── src/mhps/
+│   ├── config.py               # BaseLMConfig (shared), MHPSConfig, GPT2Config
+│   ├── cli.py                  # add_model_args / config_from_args / build_model
+│   ├── presets.py              # GPT-2 model sizes
+│   ├── modeling.py             # CausalLM: ln_f, LM head, GPT-2 init, loss (shared)
+│   ├── state.py                # AttentionStreams: P_l = (S^Q, S^K, S^V)
+│   ├── embeddings.py           # stream initialization (distinct / mlp_based, + wpe) -> P_0
+│   ├── blocks.py               # MHPSGlobalBlock (MHPS-G), MHPSLocalBlock (MHPS-L)
+│   ├── model.py                # MHPSModel: embeddings -> L blocks -> LM head
+│   ├── baselines/
+│   │   └── gpt2.py             # GPT-2 baseline
+│   ├── layers/                 # building blocks shared by MHPS and the baseline
+│   │   ├── attention.py        # StreamAttention: per-stream LayerNorm + causal SDPA
+│   │   ├── feedforward.py      # MLP (D) and HeadwiseMLP (d per head), GELU-tanh
+│   │   ├── headwise.py         # HeadwiseLinear: N independent linears as one batched GEMM
+│   │   └── norm.py             # LayerNorm (global or per-head affine)
+│   ├── transitions/            # transition function T
+│   │   ├── base.py             # Transition interface + registry
+│   │   └── identity.py         # placeholder (P_l = P_{l-1})
+│   └── mixing/                 # cross-head mixing function M (MHPS-L only)
+│       ├── base.py             # Mixing interface + registry
+│       └── identity.py         # placeholder (H_l = H̄_l)
+└── tests/
+    ├── test_model.py           # MHPS
+    ├── test_gpt2.py            # GPT-2 baseline + fairness checks
+    ├── test_cli.py             # configuration selection
+    └── gpt2_reference.py       # port of nanoGPT used as numerical reference
+```
+
+## Installation
+
+```bash
+pip install -e ".[dev]"
+```
+
+## Choosing a configuration
+
+Every architectural choice is a command-line argument with a fixed set of
+choices:
+
+| Argument | Choices | Meaning |
+|---|---|---|
+| `--model` | `mhps`, `gpt2` | MHPS or the GPT-2 baseline |
+| `--preset` | `gpt2-mini`, `gpt2`, `gpt2-medium` | model size (override with `--d-model`, `--n-layers`, `--n-heads`) |
+| `--variant` | `global`, `local` | MHPS-G or MHPS-L |
+| `--init` | `distinct`, `mlp_based` | $E^Q, E^K, E^V$, or a shared embedding + $\mathrm{MLP}_Q, \mathrm{MLP}_K, \mathrm{MLP}_V$ |
+| `--init-mlp-hidden`, `--init-activations` | int; 3 of `gelu`, `silu`, `relu`, `tanh` | options of `mlp_based` |
+| `--transition` | registered names | transition function $\mathcal{T}$ |
+| `--mixing` | registered names | cross-head mixing $\mathcal{M}$ (`local` only) |
+
+```bash
+python main.py --model mhps --variant global --init distinct --transition identity
+python main.py --model mhps --variant local --init mlp_based --mixing identity --preset gpt2
+python main.py --model gpt2 --preset gpt2
+python main.py --help
+```
+
+`main.py` builds the model, prints its configuration and parameter counts next
+to the matching GPT-2 baseline, and runs one forward/backward pass. A training
+script can reuse the same arguments:
+
+```python
+import argparse
+from mhps.cli import add_model_args, build_model, config_from_args
+
+parser = argparse.ArgumentParser()
+add_model_args(parser)
+# parser.add_argument(...)  # training arguments
+args = parser.parse_args()
+model = build_model(config_from_args(args))
+```
+
+`--transition` and `--mixing` read their choices from the registries, so a new
+implementation becomes selectable as soon as it is registered.
+
+## Quickstart (Python API)
+
+```python
+import torch
+from mhps import PRESETS, GPT2Config, GPT2Model, MHPSConfig, MHPSModel
+
+mhps_config = MHPSConfig(
+    vocab_size=50257,
+    variant="global",          # "global" (MHPS-G) or "local" (MHPS-L)
+    init="distinct",           # "distinct" (E^Q, E^K, E^V) or "mlp_based"
+    transition="identity",     # registered name of T
+    mixing="identity",         # registered name of M (MHPS-L only)
+    **PRESETS["gpt2"],         # gpt2-mini, gpt2 (124M), gpt2-medium (350M)
+)
+mhps = MHPSModel(mhps_config)
+baseline = GPT2Model(GPT2Config.from_config(mhps_config))
+
+ids = torch.randint(0, mhps_config.vocab_size, (2, 128))
+out = mhps(ids, labels=ids)    # out.logits: (B, T, V), out.loss: next-token CE
+```
+
+The single-head formulation in the paper is `variant="global", n_heads=1`.
+
+## GPT-2 baseline
+
+`GPT2Model` follows OpenAI's
+[`gpt-2/src/model.py`](https://github.com/openai/gpt-2/blob/master/src/model.py)
+and [nanoGPT](https://github.com/karpathy/nanoGPT/blob/master/model.py):
+
+```
+H_0 = wte[x] + wpe[t]                 (then dropout)
+H̃_l = H_{l-1} + Attn_l(LN_1(H_{l-1}))
+H_l = H̃_l + MLP_l(LN_2(H̃_l))
+Z   = LN_f(H_L) W_LM
+```
+
+It has pre-LN blocks, LayerNorm with bias (eps $10^{-5}$), a fused `c_attn`
+projection with bias, an MLP of width $4D$ with tanh-approximated GELU, and the
+GPT-2 initialization: $\mathcal{N}(0, 0.02)$ for weights, zero biases, and
+$\mathcal{N}(0, 0.02/\sqrt{2L})$ for the residual projections `c_proj`.
+The only deliberate deviation is that **the LM head is not tied to `wte`**.
+
+`tests/test_gpt2.py` copies the weights into a port of nanoGPT and checks that
+the logits match.
+
+## Fair comparison
+
+Always build the baseline with `GPT2Config.from_config(mhps_config)`, so that
+every shared hyperparameter (`BaseLMConfig`) is copied. Both models use the
+same code for LayerNorm, the learned position table, causal scaled dot-product
+attention ($1/\sqrt{d}$), $W^O$ (`c_proj`), the MLP, dropout placement, `ln_f`,
+the LM head, initialization, and the loss. They differ only in the MHPS design:
+
+| | GPT-2 | MHPS |
+|---|---|---|
+| Token embedding | `wte` + `wpe`, into $H_0$ | $E^Q, E^K, E^V$ (or shared + MLPs), each $+$ `wpe`, into $\mathcal{P}_0$; $H_0=\mathbf{0}$ |
+| Q, K, V | $\mathrm{LN}_1(H_{\ell-1})\,W^{\text{c\_attn}}_\ell$ | persistent streams updated by $\mathcal{T}_\ell$ |
+| Attention input norm | one LayerNorm on $H$ | per-head LayerNorm on each of the Q, K, V streams |
+| MHPS-L only | | per-head $W^O_{\ell,i}$ and MLP; $\mathcal{M}_\ell$ |
+
+In MHPS-L, the per-head MLP width is $4d$, so the total number of MLP hidden
+units equals the baseline's $4D$.
+
+Without $\mathcal{T}$ (the identity placeholder), MHPS-G has exactly
+$L(3D^2 - D)$ fewer non-embedding parameters than GPT-2: it drops `c_attn`
+($3D^2 + 3D$) and `ln_1` ($2D$), and adds three stream LayerNorms ($6D$). A
+transition such as T1 adds back $3D^2$ per layer. Run
+`python scripts/count_params.py` for the counts of every preset; there,
+"non-embedding" excludes `wte`/`wpe`/$E^r$ but includes the untied LM head.
+
+## Adding a transition or mixing function
+
+Subclass the interface, register it under a name, and import the module in the
+package `__init__.py` so that the registration runs:
+
+```python
+# src/mhps/transitions/residual_read.py
+from mhps.transitions.base import Transition, register_transition
+from mhps.state import AttentionStreams
+
+@register_transition("residual_read")
+class ResidualReadTransition(Transition):
+    def __init__(self, config, layer_idx):
+        super().__init__(config, layer_idx)
+        ...
+
+    def forward(self, p_prev: AttentionStreams, h_prev) -> AttentionStreams:
+        ...
+```
+
+Then select it with `MHPSConfig(transition="residual_read")`. Mixing functions
+follow the same pattern with `Mixing` and `register_mixing`. Each interface
+docstring states its shape contract. Implementations must also respect the
+following constraints:
+
+- **MHPS-L locality:** $\mathcal{T}_{\ell,i}$ may only read
+  $\mathcal{P}_{\ell-1,i}$ and $H_{\ell-1,i}$, so $\mathcal{M}$ is the only
+  cross-head pathway.
+- **Parallelism:** all roles and heads within a layer depend only on layer
+  $\ell-1$ and should be fused into batched GEMMs.
+- **Causality:** token $t$ may only depend on tokens $\le t$.
+- **Initialization:** linear weights get $\mathcal{N}(0, 0.02)$ automatically;
+  name a projection `c_proj` only if it writes into the residual hidden stream.
+
+The placeholders `identity` exist only to run and test the model; with them,
+the attention streams never change across layers.
+
+## Tests
+
+```bash
+pytest
+# or, without pytest:
+python tests/test_model.py
+python tests/test_gpt2.py
+python tests/test_cli.py
+```
+
+`test_model.py` covers all combinations of variant, init, and head count.
+It checks output shapes, gradient flow to every parameter, causality, and that
+MHPS-L heads interact only through $\mathcal{M}$. `test_gpt2.py` checks the
+baseline against nanoGPT, the GPT-2 initialization in both models, and that
+the components shared with MHPS are identical, with a parameter difference
+equal to exactly the MHPS design. `test_cli.py` checks that every argument
+combination builds the intended model and that GPT-2 and MHPS built from the
+same arguments share every common hyperparameter.

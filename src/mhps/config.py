@@ -1,0 +1,109 @@
+"""Model configurations.
+
+``BaseLMConfig`` holds every hyperparameter shared by MHPS and the GPT-2
+baseline. Both models read these fields through the same layer
+implementations, so a comparison only differs in the MHPS-specific design.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields
+from typing import Literal
+
+Variant = Literal["global", "local"]
+StreamInit = Literal["distinct", "mlp_based"]
+
+INIT_ACTIVATIONS = ("gelu", "silu", "relu", "tanh")
+DEFAULT_INIT_ACTIVATIONS = ("gelu", "silu", "relu")  # phi_Q, phi_K, phi_V
+
+
+@dataclass
+class BaseLMConfig:
+    """Hyperparameters shared by MHPS and the GPT-2 baseline (GPT-2 defaults)."""
+
+    vocab_size: int
+    d_model: int = 768  # D (n_embd)
+    n_layers: int = 12  # L (n_layer)
+    n_heads: int = 12  # N (n_head)
+    max_seq_len: int = 1024  # n_ctx / block_size: size of the learned position table
+
+    ffn_mult: int = 4  # MLP hidden size = ffn_mult * D
+    bias: bool = True  # biases in Linear layers and LayerNorms, as in GPT-2
+    norm_eps: float = 1e-5
+    dropout: float = 0.0
+    init_std: float = 0.02  # residual projections (c_proj) use init_std / sqrt(2L)
+
+    def __post_init__(self) -> None:
+        if self.d_model % self.n_heads != 0:
+            raise ValueError(
+                f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})"
+            )
+
+    @property
+    def head_dim(self) -> int:
+        """d = D / N."""
+        return self.d_model // self.n_heads
+
+    @property
+    def ffn_hidden_dim(self) -> int:
+        """Hidden size of the MLP on a D-dimensional stream."""
+        return self.ffn_mult * self.d_model
+
+
+@dataclass
+class GPT2Config(BaseLMConfig):
+    """GPT-2 baseline (with untied input embedding and LM head)."""
+
+    @classmethod
+    def from_config(cls, config: BaseLMConfig) -> GPT2Config:
+        """Builds a baseline that shares every common hyperparameter with ``config``."""
+        shared = {f.name: getattr(config, f.name) for f in fields(BaseLMConfig)}
+        return cls(**shared)
+
+
+@dataclass
+class MHPSConfig(BaseLMConfig):
+    """Hyperparameters of an MHPS language model.
+
+    The single-head formulation of the paper corresponds to
+    ``variant="global"`` with ``n_heads=1`` (so that ``head_dim == d_model``).
+    """
+
+    # "global" -> MHPS-G (one hidden stream of size D shared by all heads)
+    # "local"  -> MHPS-L (one hidden stream of size d per head + cross-head mixing)
+    variant: Variant = "global"
+
+    # Stream initialization (Section "Streams Initialization").
+    # "distinct"  -> three distinct embedding tables E^Q, E^K, E^V
+    # "mlp_based" -> one shared embedding table followed by MLP_Q, MLP_K, MLP_V
+    # In both cases the learned position embedding is added to every stream.
+    init: StreamInit = "distinct"
+    init_mlp_hidden: int | None = None  # "mlp_based" only; defaults to d_model
+    init_activations: tuple[str, str, str] = DEFAULT_INIT_ACTIVATIONS  # "mlp_based" only
+
+    # Registered names of the transition function T and the cross-head
+    # mixing function M (the latter is only used by MHPS-L).
+    transition: str = "identity"
+    mixing: str = "identity"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.variant not in ("global", "local"):
+            raise ValueError(f"variant must be 'global' or 'local', got {self.variant!r}")
+        if self.init not in ("distinct", "mlp_based"):
+            raise ValueError(f"init must be 'distinct' or 'mlp_based', got {self.init!r}")
+        self.init_activations = tuple(self.init_activations)
+        if len(self.init_activations) != 3:
+            raise ValueError("init_activations must contain one activation per role (Q, K, V)")
+        unknown = set(self.init_activations) - set(INIT_ACTIVATIONS)
+        if unknown:
+            raise ValueError(f"unknown activations {sorted(unknown)}; choose from {list(INIT_ACTIVATIONS)}")
+
+    @property
+    def headwise_ffn_hidden_dim(self) -> int:
+        """Per-head MLP hidden size in MHPS-L (ffn_mult * d).
+
+        The global MLP width is split evenly across heads, so the total number
+        of MLP hidden units matches the baseline.
+        """
+        return self.ffn_hidden_dim // self.n_heads
