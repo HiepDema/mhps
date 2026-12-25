@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# End-to-end experiment on a Linux GPU server: GPT-2 vs MHPS on FineWeb-Edu.
+#
+#   curl -fsSL https://raw.githubusercontent.com/HiepDema/mhps/main/scripts/run_experiment.sh -o run_experiment.sh
+#   tmux new -s mhps 'bash run_experiment.sh'       # or: nohup bash run_experiment.sh > /dev/null 2>&1 &
+#
+# Steps (each one is skipped when already done, so after an interruption just
+# run the script again):
+#   1. clone (or update) the repository
+#   2. create a virtualenv, install the requirements, check the GPU
+#   3. run the test suite
+#   4. download FineWeb-Edu, split it 70/20/10, and tokenize it
+#   5. train GPT-2 and MHPS with identical training arguments (resuming from checkpoints)
+#   6. compare the runs: tables in compare.txt, curves in compare.png
+#
+# Every setting below can be overridden from the environment, e.g.
+#   TRAIN_TOKENS=200000000 MAX_STEPS=1500 bash run_experiment.sh   # shorter experiment
+#   BATCH_SIZE=4 GRAD_ACCUM=32 bash run_experiment.sh               # GPU with less memory, same tokens/step
+#   GPU_GPT2=0 GPU_MHPS=1 bash run_experiment.sh                    # both runs in parallel on two GPUs
+#   SETUP_VENV=0 bash run_experiment.sh                             # use the active (e.g. conda) environment
+#   TORCH_INDEX_URL=https://download.pytorch.org/whl/cu118 bash run_experiment.sh   # older CUDA driver
+set -euo pipefail
+
+# --- Settings -----------------------------------------------------------------
+
+REPO_URL=${REPO_URL:-https://github.com/HiepDema/mhps.git}
+REPO_DIR=${REPO_DIR:-$HOME/mhps}
+BRANCH=${BRANCH:-main}
+PYTHON=${PYTHON:-python3}          # interpreter used to create the virtualenv
+SETUP_VENV=${SETUP_VENV:-1}        # 0: install into and use the active Python environment
+TORCH_INDEX_URL=${TORCH_INDEX_URL:-}  # e.g. https://download.pytorch.org/whl/cu118
+RUN_TESTS=${RUN_TESTS:-1}
+ALLOW_CPU=${ALLOW_CPU:-0}          # 1: do not stop when no GPU is visible
+
+DATASET=${DATASET:-fineweb-edu}
+TRAIN_TOKENS=${TRAIN_TOKENS:-1000000000}
+SPLIT=${SPLIT:-"0.7 0.2 0.1"}
+DATA_ROOT=${DATA_ROOT:-$REPO_DIR/data}
+RUNS_DIR=${RUNS_DIR:-$REPO_DIR/runs}
+
+PRESET=${PRESET:-gpt2-mini}
+MHPS_ARGS=${MHPS_ARGS:-"--init mlp_based --transition t3 --t3-alpha dynamic"}
+MODEL_ARGS=${MODEL_ARGS:-}         # extra model arguments for both runs, e.g. "--n-layers 4"
+SEQ_LEN=${SEQ_LEN:-1024}
+BATCH_SIZE=${BATCH_SIZE:-8}
+GRAD_ACCUM=${GRAD_ACCUM:-16}
+MAX_STEPS=${MAX_STEPS:-7500}
+TRAIN_ARGS=${TRAIN_ARGS:-}         # extra training arguments for both runs, e.g. "--compile --lr 1e-3"
+GPU_GPT2=${GPU_GPT2:-0}
+GPU_MHPS=${GPU_MHPS:-0}
+
+LOG_FILE=${LOG_FILE:-$PWD/run_experiment_$(date +%Y%m%d_%H%M%S).log}
+
+# --- Helpers ------------------------------------------------------------------
+
+exec > >(tee -a "$LOG_FILE") 2>&1
+trap 'echo "[$(date "+%F %T")] FAILED at line $LINENO (log: $LOG_FILE)"' ERR
+
+log() { echo "[$(date "+%F %T")] $*"; }
+step() { echo; log "=== $* ==="; }
+die() { log "ERROR: $*"; exit 1; }
+
+# --- 1. Repository ------------------------------------------------------------
+
+step "1/6 repository"
+if [[ -d $REPO_DIR/.git ]]; then
+    log "updating $REPO_DIR"
+    git -C "$REPO_DIR" pull --ff-only origin "$BRANCH" || log "WARNING: git pull failed; using the existing checkout"
+else
+    git clone --branch "$BRANCH" "$REPO_URL" "$REPO_DIR"
+fi
+cd "$REPO_DIR"
+log "commit $(git rev-parse --short HEAD): $(git log -1 --format=%s)"
+
+# --- 2. Environment -----------------------------------------------------------
+
+step "2/6 environment"
+if [[ $SETUP_VENV == 1 ]]; then
+    [[ -x .venv/bin/python ]] || "$PYTHON" -m venv .venv
+    PY=$REPO_DIR/.venv/bin/python
+    "$PY" -m pip install -q --upgrade pip
+else
+    PY=$(command -v "$PYTHON")
+fi
+"$PY" -c 'import sys; assert sys.version_info >= (3, 10), f"Python >= 3.10 required, found {sys.version}"'
+if [[ -n $TORCH_INDEX_URL ]]; then
+    "$PY" -m pip install -q torch --index-url "$TORCH_INDEX_URL"
+fi
+"$PY" -m pip install -q -r requirements.txt
+log "python: $PY"
+
+"$PY" - <<'EOF'
+import torch
+print(f"torch {torch.__version__}, CUDA available: {torch.cuda.is_available()}")
+for i in range(torch.cuda.device_count()):
+    p = torch.cuda.get_device_properties(i)
+    print(f"  cuda:{i} {p.name}, {p.total_memory / 2**30:.0f} GB")
+if torch.cuda.is_available():
+    print(f"  bf16 supported: {torch.cuda.is_bf16_supported()}")
+EOF
+if ! "$PY" -c 'import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)'; then
+    command -v nvidia-smi > /dev/null && nvidia-smi || true
+    [[ $ALLOW_CPU == 1 ]] || die "no CUDA GPU visible to PyTorch; check the driver (nvidia-smi), set TORCH_INDEX_URL to a matching CUDA build, or ALLOW_CPU=1"
+    log "WARNING: training on CPU"
+fi
+
+# --- 3. Tests -----------------------------------------------------------------
+
+step "3/6 tests"
+if [[ $RUN_TESTS == 1 ]]; then
+    "$PY" -m pytest -q tests
+else
+    log "skipped (RUN_TESTS=0)"
+fi
+
+# --- 4. Data ------------------------------------------------------------------
+
+step "4/6 data: $DATASET, split $SPLIT"
+DATA_DIR=$DATA_ROOT/$DATASET
+mkdir -p "$DATA_ROOT"
+if [[ -f $DATA_DIR/meta.json ]]; then
+    log "already prepared: $DATA_DIR (delete it to rebuild)"
+else
+    # train + val + test, 2 bytes per token, plus 10% headroom
+    read -r train_ratio _ <<< "$SPLIT"
+    need_gb=$(awk -v t="$TRAIN_TOKENS" -v r="$train_ratio" -v s="$SPLIT" \
+        'BEGIN { split(s, a, " "); tot = a[1] + a[2] + a[3]; printf "%d", t / (r / tot) * 2 * 1.1 / 2^30 + 1 }')
+    free_gb=$(df -Pk "$DATA_ROOT" | awk 'NR == 2 { printf "%d", $4 / 2^20 }')
+    log "needs ~${need_gb} GB, ${free_gb} GB free in $DATA_ROOT"
+    (( free_gb >= need_gb )) || die "not enough disk space in $DATA_ROOT (set DATA_ROOT or TRAIN_TOKENS)"
+    for attempt in 1 2 3; do
+        # shellcheck disable=SC2086  # SPLIT is three separate numbers
+        "$PY" scripts/prepare_data.py --dataset "$DATASET" --train-tokens "$TRAIN_TOKENS" \
+            --split $SPLIT --out-dir "$DATA_ROOT" && break
+        (( attempt < 3 )) || die "data preparation failed 3 times"
+        log "data preparation failed (attempt $attempt/3); retrying in 60 s"
+        sleep 60
+    done
+fi
+cat "$DATA_DIR/meta.json"
+
+# --- 5. Training --------------------------------------------------------------
+
+step "5/6 training"
+read -r -a model_extra <<< "$MODEL_ARGS"
+read -r -a train_extra <<< "$TRAIN_ARGS"
+read -r -a mhps_extra <<< "$MHPS_ARGS"
+COMMON=(
+    --preset "$PRESET" ${model_extra[@]+"${model_extra[@]}"}
+    --data-dir "$DATA_DIR" --seq-len "$SEQ_LEN" --batch-size "$BATCH_SIZE"
+    --grad-accum "$GRAD_ACCUM" --max-steps "$MAX_STEPS" ${train_extra[@]+"${train_extra[@]}"}
+)
+GPT2_NAME=${GPT2_NAME:-$PRESET-gpt2}
+# "--init mlp_based --transition t3 --t3-alpha dynamic" -> "gpt2-mini-mhps-mlp_based-t3-dynamic"
+MHPS_NAME=${MHPS_NAME:-$PRESET-mhps-$(echo "$MHPS_ARGS" | sed 's/--[a-z0-9-]*//g' | xargs | tr ' ' '-')}
+
+train_run() {  # train_run NAME GPU TRAIN_PY_ARGS...
+    local name=$1 gpu=$2
+    shift 2
+    local out=$RUNS_DIR/$name
+    local resume=()
+    if [[ -f $out/log.jsonl ]] && grep -q '"test_loss"' "$out/log.jsonl"; then
+        log "$name: already finished (delete $out to retrain)"
+        return 0
+    elif [[ -f $out/ckpt.pt ]]; then
+        log "$name: resuming from $out/ckpt.pt"
+        resume=(--resume)
+    elif [[ -e $out/log.jsonl ]]; then
+        log "$name: incomplete run without checkpoint; moving it to $out.failed"
+        rm -rf "$out.failed"
+        mv "$out" "$out.failed"
+    fi
+    mkdir -p "$out"
+    log "$name: training on GPU $gpu -> $out"
+    CUDA_VISIBLE_DEVICES=$gpu "$PY" train.py "$@" --out-dir "$out" ${resume[@]+"${resume[@]}"} 2>&1 \
+        | tee -a "$out/train.out"
+}
+
+GPT2_CMD=(--model gpt2 "${COMMON[@]}")
+MHPS_CMD=(--model mhps ${mhps_extra[@]+"${mhps_extra[@]}"} "${COMMON[@]}")
+if [[ $GPU_GPT2 != "$GPU_MHPS" ]]; then
+    log "training both runs in parallel (GPU $GPU_GPT2 and GPU $GPU_MHPS)"
+    train_run "$GPT2_NAME" "$GPU_GPT2" "${GPT2_CMD[@]}" &
+    gpt2_pid=$!
+    train_run "$MHPS_NAME" "$GPU_MHPS" "${MHPS_CMD[@]}" &
+    mhps_pid=$!
+    status=0
+    wait "$gpt2_pid" || status=1
+    wait "$mhps_pid" || status=1
+    (( status == 0 )) || die "a training run failed; see $RUNS_DIR/*/train.out"
+else
+    train_run "$GPT2_NAME" "$GPU_GPT2" "${GPT2_CMD[@]}"
+    train_run "$MHPS_NAME" "$GPU_MHPS" "${MHPS_CMD[@]}"
+fi
+
+# --- 6. Comparison ------------------------------------------------------------
+
+step "6/6 comparison"
+"$PY" scripts/compare_runs.py "$RUNS_DIR/$GPT2_NAME" "$RUNS_DIR/$MHPS_NAME" \
+    --plot "$RUNS_DIR/compare.png" | tee "$RUNS_DIR/compare.txt"
+
+echo
+log "done"
+log "  tables:  $RUNS_DIR/compare.txt"
+log "  curves:  $RUNS_DIR/compare.png"
+log "  runs:    $RUNS_DIR/$GPT2_NAME, $RUNS_DIR/$MHPS_NAME (log.jsonl, run.json, ckpt.pt, train.out)"
+log "  log:     $LOG_FILE"

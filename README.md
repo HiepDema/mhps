@@ -18,7 +18,8 @@ mhps/
 ├── scripts/
 │   ├── count_params.py         # parameter counts per preset (meta device)
 │   ├── prepare_data.py         # download, split 70/20/10, tokenize FineWeb-Edu / WikiText-103
-│   └── compare_runs.py         # compare runs: table + validation-loss plot
+│   ├── compare_runs.py         # compare runs: quality + efficiency tables, validation-loss plots
+│   └── run_experiment.sh       # end-to-end experiment on a GPU server (clone -> compare)
 ├── src/mhps/
 │   ├── config.py               # BaseLMConfig (shared), MHPSConfig, GPT2Config
 │   ├── cli.py                  # add_model_args / config_from_args / build_model
@@ -88,6 +89,27 @@ needs ~12-13 GB of VRAM for `gpt2-mini`; on a smaller GPU lower `--batch-size`
 and raise `--grad-accum` by the same factor, which keeps the tokens per step
 (and the comparison) unchanged. `--resume` continues from `<out-dir>/ckpt.pt`,
 and `--compile` enables `torch.compile`.
+
+### On a GPU server, end to end
+
+`scripts/run_experiment.sh` runs everything from cloning the repository to
+the comparison: virtualenv + requirements, GPU check, tests, data preparation,
+both training runs, and `compare_runs.py`. Each step is skipped when already
+done and training resumes from its checkpoint, so after an interruption just
+run it again.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/HiepDema/mhps/main/scripts/run_experiment.sh -o run_experiment.sh
+tmux new -s mhps 'bash run_experiment.sh'
+# results: ~/mhps/runs/compare.txt and ~/mhps/runs/compare.png
+```
+
+Settings are environment variables (see the top of the script), e.g.
+`TRAIN_TOKENS=200000000 MAX_STEPS=1500` for a shorter experiment,
+`BATCH_SIZE=4 GRAD_ACCUM=32` for a GPU with less memory,
+`GPU_GPT2=0 GPU_MHPS=1` to train both runs in parallel on two GPUs,
+`SETUP_VENV=0` to use the active conda environment, or
+`MHPS_ARGS="--init mlp_based --transition t1"` for another MHPS design.
 
 Metrics, all written to `<out-dir>/log.jsonl`:
 

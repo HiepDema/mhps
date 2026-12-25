@@ -75,7 +75,7 @@ def main() -> None:
         ])
     print("Quality")
     print_table(
-        [("run", 48, "s"), ("params M", 10, ".1f"), ("non-emb M", 11, ".1f"), ("tokens M", 10, ".0f"),
+        [("run", max(len(r[0]) for r in quality) + 2, "s"), ("params M", 10, ".1f"), ("non-emb M", 11, ".1f"), ("tokens M", 10, ".0f"),
          ("val loss", 10, ".4f"), ("val ppl", 9, ".2f"), ("val acc%", 10, ".2f"),
          ("test loss", 11, ".4f"), ("test ppl", 10, ".2f"), ("test acc%", 11, ".2f")],
         quality,
@@ -94,7 +94,7 @@ def main() -> None:
         ])
     print("Efficiency (FLOPs per token; throughput, step time, latency averaged over the run)")
     print_table(
-        [("run", 24, "s"), ("GFLOP fwd", 11, ".3f"), ("GFLOP train", 13, ".3f"), ("train tok/s", 13, ",.0f"),
+        [("run", max(len(r[0]) for r in efficiency) + 2, "s"), ("GFLOP fwd", 11, ".3f"), ("GFLOP train", 13, ".3f"), ("train tok/s", 13, ",.0f"),
          ("ms/step", 10, ",.0f"), ("TFLOP/s", 9, ".2f"), ("mem GB", 8, ".1f"),
          ("latency ms", 12, ".1f"), ("infer tok/s", 13, ",.0f")],
         efficiency,
