@@ -1,0 +1,6 @@
+# Runtime dependencies (mirrors [project].dependencies in pyproject.toml).
+# For a CUDA build of PyTorch, follow https://pytorch.org/get-started/locally/
+torch>=2.1
+
+# Tests (mirrors [project.optional-dependencies].dev).
+pytest>=7

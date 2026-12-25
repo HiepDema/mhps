@@ -13,6 +13,7 @@ mhps/
 ├── mhps_design_proposals.tex   # design proposals for T and M
 ├── main.py                     # entry point: pick a configuration with CLI arguments
 ├── pyproject.toml
+├── requirements.txt
 ├── scripts/
 │   └── count_params.py         # parameter counts per preset (meta device)
 ├── src/mhps/
@@ -49,6 +50,8 @@ mhps/
 
 ```bash
 pip install -e ".[dev]"
+# or, without installing the package:
+pip install -r requirements.txt
 ```
 
 ## Choosing a configuration
