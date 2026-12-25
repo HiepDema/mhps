@@ -125,8 +125,20 @@ log "commit $(git rev-parse --short HEAD): $(git log -1 --format=%s)"
 
 step "2/6 environment"
 if [[ $SETUP_VENV == 1 ]]; then
-    [[ -x .venv/bin/python ]] || "$PYTHON" -m venv .venv
     PY=$REPO_DIR/.venv/bin/python
+    if ! "$PY" -m pip --version > /dev/null 2>&1; then
+        rm -rf .venv
+        if ! "$PYTHON" -m venv .venv; then
+            # Debian/Ubuntu without python3-venv has no ensurepip (and installing it
+            # needs sudo): create the venv without pip and bootstrap pip ourselves.
+            log "venv without ensurepip; installing pip with get-pip.py"
+            rm -rf .venv
+            "$PYTHON" -m venv --without-pip .venv
+            "$PY" -c 'import sys, urllib.request; urllib.request.urlretrieve("https://bootstrap.pypa.io/get-pip.py", sys.argv[1])' \
+                "$CACHE_DIR/get-pip.py"
+            "$PY" "$CACHE_DIR/get-pip.py" -q
+        fi
+    fi
     "$PY" -m pip install -q --upgrade pip
 else
     PY=$(command -v "$PYTHON")
