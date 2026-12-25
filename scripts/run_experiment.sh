@@ -82,6 +82,9 @@ GPU_MHPS=${GPU_MHPS:-0}
 
 LOG_FILE=${LOG_FILE:-$PWD/run_experiment_$(date +%Y%m%d_%H%M%S).log}
 
+# Output goes through tee, so Python would otherwise buffer it in 8 KB blocks.
+export PYTHONUNBUFFERED=1
+
 # Keep every cache out of $HOME (which may be missing or read-only on a cluster).
 export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$CACHE_DIR}
 export PIP_CACHE_DIR=${PIP_CACHE_DIR:-$CACHE_DIR/pip}
