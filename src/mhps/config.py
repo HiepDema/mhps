@@ -23,7 +23,7 @@ ARCHS: dict[str, dict] = {
     "llama": dict(norm="rmsnorm", mlp="swiglu", bias=False, pos_emb="rope"),
 }
 StreamInit = Literal["distinct", "mlp_based"]
-HiddenInit = Literal["zero", "mlp"]
+HiddenInit = Literal["zero", "mlp", "embed"]
 T3Alpha = Literal["static", "dynamic"]
 
 INIT_ACTIVATIONS = ("gelu", "silu", "relu", "tanh")
@@ -118,11 +118,12 @@ class MHPSConfig(BaseLMConfig):
 
     # Initial hidden stream H_0.
     # "zero" -> H_0 = 0 (the paper)
-    # "mlp"  -> H_0 = MLP_H(E[x]) (+ wpe), a fourth role MLP on the shared table ("mlp_based" only)
+    # "mlp"   -> H_0 = MLP_H(E[x]) (+ wpe), a fourth role MLP on the shared table ("mlp_based" only)
+    # "embed" -> H_0 = E^H[x] (+ wpe), a fourth embedding table (the "distinct" counterpart)
     h0: HiddenInit = "zero"
     h0_activation: str = "gelu"  # phi_H of MLP_H
     # Whether the learned position embedding is added to S^Q_0, S^K_0, S^V_0.
-    # False (requires h0="mlp") adds it to H_0 only.
+    # False (requires h0 != "zero") adds it to H_0 only.
     stream_pos: bool = True
     # Explicit subset of ("h", "q", "k", "v") that receives the learned position
     # embedding; overrides stream_pos. None keeps the stream_pos behavior.
@@ -144,20 +145,20 @@ class MHPSConfig(BaseLMConfig):
             raise ValueError(f"variant must be 'global' or 'local', got {self.variant!r}")
         if self.init not in ("distinct", "mlp_based"):
             raise ValueError(f"init must be 'distinct' or 'mlp_based', got {self.init!r}")
-        if self.h0 not in ("zero", "mlp"):
-            raise ValueError(f"h0 must be 'zero' or 'mlp', got {self.h0!r}")
+        if self.h0 not in ("zero", "mlp", "embed"):
+            raise ValueError(f"h0 must be 'zero', 'mlp', or 'embed', got {self.h0!r}")
         if self.h0 == "mlp" and self.init != "mlp_based":
             raise ValueError("h0='mlp' reads the shared embedding table and requires init='mlp_based'")
         if self.h0_activation not in INIT_ACTIVATIONS:
             raise ValueError(f"unknown h0_activation {self.h0_activation!r}; choose from {list(INIT_ACTIVATIONS)}")
-        if not self.stream_pos and self.h0 != "mlp":
-            raise ValueError("stream_pos=False puts positions only into H_0 and requires h0='mlp'")
+        if not self.stream_pos and self.h0 == "zero":
+            raise ValueError("stream_pos=False puts positions only into H_0 and requires h0 != 'zero'")
         if self.pos_targets is not None:
             self.pos_targets = tuple(self.pos_targets)
             if not self.pos_targets or set(self.pos_targets) - {"h", "q", "k", "v"}:
                 raise ValueError(f"pos_targets must be a non-empty subset of h, q, k, v; got {self.pos_targets}")
-            if "h" in self.pos_targets and self.h0 != "mlp":
-                raise ValueError("pos_targets with 'h' requires h0='mlp'")
+            if "h" in self.pos_targets and self.h0 == "zero":
+                raise ValueError("pos_targets with 'h' requires h0 != 'zero'")
             if self.pos_emb != "learned":
                 raise ValueError("pos_targets selects where the learned position table goes; use pos_emb='learned'")
         if self.t2_gate_rank < 1:
@@ -177,7 +178,7 @@ class MHPSConfig(BaseLMConfig):
         if self.pos_targets is not None:
             return frozenset(self.pos_targets)
         targets = {"q", "k", "v"} if self.stream_pos else set()
-        return frozenset(targets | ({"h"} if self.h0 == "mlp" else set()))
+        return frozenset(targets | ({"h"} if self.h0 != "zero" else set()))
 
     @property
     def headwise_ffn_hidden_dim(self) -> int:

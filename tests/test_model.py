@@ -182,6 +182,30 @@ def test_h0_from_mlp() -> None:
     assert base.embedding(torch.zeros(1, 3, dtype=torch.long))[1] is None
 
 
+def test_h0_from_a_fourth_table() -> None:
+    """h0="embed": H_0 = E^H[x] (+ wpe) from a fourth embedding table, for either init."""
+    torch.manual_seed(0)
+    for variant, init, arch in itertools.product(
+        ("global", "local"), ("distinct", "mlp_based"), ({}, dict(norm="rmsnorm", mlp="swiglu", bias=False, pos_emb="rope"))
+    ):
+        cfg = _config(variant=variant, init=init, transition="t1", h0="embed", **arch)
+        model = MHPSModel(cfg)
+        ids = torch.randint(0, VOCAB, (2, 12))
+        model(ids, labels=ids).loss.backward()
+        assert all(p.grad is not None for p in model.parameters()), (variant, init, arch)
+        model.eval()
+        with torch.no_grad():
+            p0, h0 = model.embedding(torch.tensor([[3, 3, 4]]))
+        expected = (1, 3, cfg.d_model) if variant == "global" else (1, 3, cfg.n_heads, cfg.head_dim)
+        assert h0.shape == expected
+        assert not torch.allclose(h0[:, 1], h0[:, 2]), "H_0 ignores the token"
+        assert torch.allclose(h0[:, 0], h0[:, 1]) == (cfg.pos_emb == "rope"), "position in H_0 must follow pos_emb"
+    base = MHPSModel(_config(init="distinct", transition="t1"))
+    with_h0 = MHPSModel(_config(init="distinct", transition="t1", h0="embed"))
+    assert with_h0.num_parameters() - base.num_parameters() == VOCAB * 32  # one V x D table
+    assert with_h0.num_parameters(exclude_embeddings=True) == base.num_parameters(exclude_embeddings=True)
+
+
 def test_pos_targets() -> None:
     """pos_targets puts the learned position embedding into exactly the chosen initial streams."""
     torch.manual_seed(0)

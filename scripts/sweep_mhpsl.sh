@@ -2,17 +2,20 @@
 # Launches 8 LLaMA-style MHPS-L runs, one per GPU, each in its own detached tmux
 # session, all compared against the medium-llama baseline (trained elsewhere).
 #
-#   bash scripts/sweep_mhpsl.sh                      # launch on GPUs 0-7
-#   GPUS="0 1 2 3 4 5 6 7" bash scripts/sweep_mhpsl.sh
-#   DRY_RUN=1 bash scripts/sweep_mhpsl.sh            # print the commands only
-#   bash scripts/sweep_mhpsl.sh stop                 # kill every mhpsl-* tmux session and its training
+#   bash scripts/sweep_mhpsl.sh [init2]              # set init2 on GPUs 0-7 (tmux mhpsl-M*-A, mhpsl-M*-B)
+#   bash scripts/sweep_mhpsl.sh init1                # set init1 on GPUs 0-7 (tmux mhpsl-M*-C, mhpsl-M*-D)
+#   GPUS="0 1 2 3 4 5 6 7" bash scripts/sweep_mhpsl.sh init1
+#   DRY_RUN=1 bash scripts/sweep_mhpsl.sh init1      # print the commands only
+#   bash scripts/sweep_mhpsl.sh stop [init1|init2]   # kill the tmux sessions and training of a set (default: both)
 #
-# Fixed: MHPS-L, T1, init mlp_based (init 2), --arch llama (RMSNorm, SwiGLU,
-# no biases, RoPE), D=2048, N=16, 24 layers, 131k tokens/step
-# (batch 2 x accum 64), lr 3e-4 -> 3e-5.
-# Varied: mixing M1-M4 x two initializations of the hidden stream:
-#   A  H_0 = MLP_H(E[x])  (init 2 for H, Q, K, V)
-#   B  H_0 = 0            (init 2 for Q, K, V)
+# Fixed: MHPS-L, T1, --arch llama (RMSNorm, SwiGLU, no biases, RoPE), D=2048,
+# N=16, 24 layers, 131k tokens/step, lr 3e-4 -> 3e-5. Varied: mixing M1-M4 x
+#   set init2 (init mlp_based, batch 2 x accum 64):
+#     A  H_0 = MLP_H(E[x])   (init 2 for H, Q, K, V)
+#     B  H_0 = 0             (init 2 for Q, K, V)
+#   set init1 (init distinct, batch 1 x accum 128, to fit next to set init2):
+#     C  H_0 = 0             (init 1 for Q, K, V)
+#     D  H_0 = E^H[x]        (init 1 for H, Q, K, V: a fourth embedding table)
 # The FFN width (--ffn-mult) keeps the transformer body at ~300M parameters
 # (medium-llama: 303.6M).
 #
@@ -24,46 +27,61 @@ set -euo pipefail
 REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 if [[ ${1:-} == stop ]]; then
-    for session in $(tmux ls -F '#{session_name}' 2> /dev/null | grep '^mhpsl-' || true); do
+    case ${2:-all} in
+        init2) suffix='[AB]'; tag=init2 ;;
+        init1) suffix='[CD]'; tag=init1 ;;
+        all) suffix='[ABCD]'; tag='init[12]' ;;
+        *) echo "usage: $0 stop [init1|init2]" >&2; exit 1 ;;
+    esac
+    for session in $(tmux ls -F '#{session_name}' 2> /dev/null | grep -E "^mhpsl-M[1-4]-$suffix\$" || true); do
         tmux kill-session -t "$session" && echo "killed tmux session $session"
     done
     sleep 5
-    pkill -f "train.py.*--variant local.*--out-dir $REPO_DIR/runs/medium-llama-" && echo "killed leftover training processes" || true
+    pkill -f "train.py.*--out-dir $REPO_DIR/runs/medium-llama-RoPE-MHPSL-T1-M[1-4]-$tag-" \
+        && echo "killed leftover training processes" || true
     exit 0
 fi
+
+SET=${1:-init2}
+case $SET in
+    init2)
+        INIT=mlp_based BATCH_SIZE=2 GRAD_ACCUM=64
+        RUNS=("m1 A 19" "m1 B 20" "m2 A 19" "m2 B 20" "m3 A 19" "m3 B 20" "m4 A 11" "m4 B 12")  # mixing init ffn-mult
+        ;;
+    init1)
+        INIT=distinct BATCH_SIZE=1 GRAD_ACCUM=128
+        RUNS=("m1 C 22" "m1 D 22" "m2 C 22" "m2 D 22" "m3 C 22" "m3 D 22" "m4 C 14" "m4 D 14")
+        ;;
+    *)
+        echo "usage: $0 [init2|init1|stop [init1|init2]]" >&2
+        exit 1
+        ;;
+esac
 
 read -r -a gpus <<< "${GPUS:-0 1 2 3 4 5 6 7}"
 STAGGER=${STAGGER:-60}
 DRY_RUN=${DRY_RUN:-0}
-
-BASE="--variant local --init mlp_based --transition t1 --d-model 2048 --n-heads 16"
-RUNS=(  # mixing  init  ffn-mult
-    "m1 A 19" "m1 B 20"
-    "m2 A 19" "m2 B 20"
-    "m3 A 19" "m3 B 20"
-    "m4 A 11" "m4 B 12"
-)
 if (( ${#gpus[@]} < ${#RUNS[@]} )); then
     echo "need ${#RUNS[@]} GPUs in GPUS, got ${#gpus[@]}: ${gpus[*]}" >&2
     exit 1
 fi
+BASE="--variant local --init $INIT --transition t1 --d-model 2048 --n-heads 16"
 
 for i in "${!RUNS[@]}"; do
     read -r mixing init ffn <<< "${RUNS[$i]}"
-    if [[ $init == A ]]; then
-        init_args="--h0 mlp"
-        init_tag=init2-HQKV-H0mlp
-    else
-        init_args=""
-        init_tag=init2-QKV-H0zero
-    fi
+    case $init in
+        A) init_args="--h0 mlp" init_tag=init2-HQKV-H0mlp ;;
+        B) init_args="" init_tag=init2-QKV-H0zero ;;
+        C) init_args="" init_tag=init1-QKV-H0zero ;;
+        D) init_args="--h0 embed" init_tag=init1-HQKV-H0embed ;;
+    esac
     M=$(echo "$mixing" | tr a-z A-Z)
     name=medium-llama-RoPE-MHPSL-T1-$M-$init_tag-D2048-ffn$ffn
     session=mhpsl-$M-$init
     gpu=${gpus[$i]}
     delay=$((i * STAGGER))
     cmd="sleep $delay; cd '$REPO_DIR' && PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True RUN_TESTS=0 RUN_GPT2=0"
-    cmd+=" PRESET=gpt2-medium BATCH_SIZE=2 GRAD_ACCUM=64 GPU_MHPS=$gpu MODEL_ARGS='--arch llama'"
+    cmd+=" PRESET=gpt2-medium BATCH_SIZE=$BATCH_SIZE GRAD_ACCUM=$GRAD_ACCUM GPU_MHPS=$gpu MODEL_ARGS='--arch llama'"
     cmd+=" MHPS_ARGS='$BASE $init_args --mixing $mixing --ffn-mult $ffn' TRAIN_ARGS='--lr 3e-4 --min-lr 3e-5'"
     cmd+=" GPT2_NAME=medium-llama MHPS_NAME=$name COMPARE_NAME=compare-$name"
     cmd+=" LOG_FILE='$REPO_DIR/run_experiment_$name.log' bash scripts/run_experiment.sh; exec bash"
@@ -72,7 +90,7 @@ for i in "${!RUNS[@]}"; do
     if [[ $DRY_RUN == 1 ]]; then
         echo "    $cmd"
     elif tmux has-session -t "$session" 2> /dev/null; then
-        echo "    skipped: tmux session $session already exists (bash scripts/sweep_mhpsl.sh stop)"
+        echo "    skipped: tmux session $session already exists (bash scripts/sweep_mhpsl.sh stop $SET)"
     else
         env -u TMUX tmux new-session -d -s "$session" "$cmd"
     fi

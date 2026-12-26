@@ -86,7 +86,8 @@ def add_model_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     )
     mhps.add_argument(
         "--h0", choices=get_args(HiddenInit), default="zero",
-        help="initial hidden stream: zero (H_0 = 0), or mlp (H_0 = MLP_H(E[x]) + wpe; mlp_based only)",
+        help="initial hidden stream: zero (H_0 = 0), mlp (H_0 = MLP_H(E[x]) + wpe; mlp_based only), "
+        "or embed (H_0 = E^H[x] + wpe, a fourth table)",
     )
     mhps.add_argument("--h0-activation", choices=INIT_ACTIVATIONS, default="gelu", help="activation of MLP_H (--h0 mlp)")
     mhps.add_argument(

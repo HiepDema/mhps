@@ -7,7 +7,8 @@ pos_emb="rope" there is no wpe (S^r_0 is the token term alone) and position
 enters through the attention instead.
 
 With h0="mlp" (mlp_based only), the hidden stream also starts from the token,
-H_0 = MLP_H(E[x]) + wpe, instead of H_0 = 0; stream_pos=False then adds wpe to
+H_0 = MLP_H(E[x]) + wpe, instead of H_0 = 0; h0="embed" uses a fourth table,
+H_0 = E^H[x] + wpe; stream_pos=False then adds wpe to
 H_0 only, and pos_targets picks any subset of H_0, S^Q_0, S^K_0, S^V_0.
 """
 
@@ -66,16 +67,21 @@ class _StreamEmbedding(nn.Module):
 
 
 class DistinctEmbedding(_StreamEmbedding):
-    """init="distinct": S^r_{0,t} = E^r[x_t] (+ wpe[t]), with a distinct table E^r per role."""
+    """init="distinct": S^r_{0,t} = E^r[x_t] (+ wpe[t]), with a distinct table E^r per role.
+
+    With h0="embed", a fourth table gives H_{0,t} = E^H[x_t] (+ wpe[t]).
+    """
 
     def __init__(self, config: MHPSConfig) -> None:
         super().__init__(config)
         self.q = nn.Embedding(config.vocab_size, config.d_model)
         self.k = nn.Embedding(config.vocab_size, config.d_model)
         self.v = nn.Embedding(config.vocab_size, config.d_model)
+        self.h = nn.Embedding(config.vocab_size, config.d_model) if config.h0 == "embed" else None
 
     def forward(self, input_ids: Tensor) -> tuple[AttentionStreams, Tensor | None]:
-        return self._to_streams(self.q(input_ids), self.k(input_ids), self.v(input_ids))
+        h = self.h(input_ids) if self.h is not None else None
+        return self._to_streams(self.q(input_ids), self.k(input_ids), self.v(input_ids), h)
 
 
 class RoleMLP(nn.Module):
@@ -94,7 +100,8 @@ class RoleMLP(nn.Module):
 class MLPBasedEmbedding(_StreamEmbedding):
     """init="mlp_based": S^r_{0,t} = MLP_r(E[x_t]) (+ wpe[t]), one shared table and role-specific MLPs.
 
-    With h0="mlp", a fourth MLP gives H_{0,t} = MLP_H(E[x_t]) (+ wpe[t]).
+    With h0="mlp", a fourth MLP gives H_{0,t} = MLP_H(E[x_t]) (+ wpe[t]); with
+    h0="embed", a separate table gives H_{0,t} = E^H[x_t] (+ wpe[t]).
     """
 
     def __init__(self, config: MHPSConfig) -> None:
@@ -105,11 +112,19 @@ class MLPBasedEmbedding(_StreamEmbedding):
         self.q = RoleMLP(config.d_model, hidden, act_q)
         self.k = RoleMLP(config.d_model, hidden, act_k)
         self.v = RoleMLP(config.d_model, hidden, act_v)
-        self.h = RoleMLP(config.d_model, hidden, config.h0_activation) if config.h0 == "mlp" else None
+        self.h: nn.Module | None = None
+        if config.h0 == "mlp":
+            self.h = RoleMLP(config.d_model, hidden, config.h0_activation)
+        elif config.h0 == "embed":
+            self.h = nn.Embedding(config.vocab_size, config.d_model)
 
     def forward(self, input_ids: Tensor) -> tuple[AttentionStreams, Tensor | None]:
         e = self.token(input_ids)
-        h = self.h(e) if self.h is not None else None
+        h = None
+        if isinstance(self.h, nn.Embedding):
+            h = self.h(input_ids)
+        elif self.h is not None:
+            h = self.h(e)
         return self._to_streams(self.q(e), self.k(e), self.v(e), h)
 
 

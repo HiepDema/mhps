@@ -33,11 +33,11 @@ def describe(config: dict) -> str:
         desc += f" ({config['t3_alpha']})"
     if config["variant"] == "local":
         desc += f" M={config['mixing']}"
-    if config.get("h0") == "mlp":
-        desc += " H0=mlp"
+    if config.get("h0", "zero") != "zero":
+        desc += f" H0={config['h0']}"
     if config.get("pos_targets"):
         desc += " PE=" + "".join(sorted(config["pos_targets"], key="hqkv".index)).upper()
-    elif config.get("h0") == "mlp" and not config.get("stream_pos", True):
+    elif config.get("h0", "zero") != "zero" and not config.get("stream_pos", True):
         desc += " PE=H"
     return desc + rope + (" llama-style" if llama else "")
 
