@@ -2,10 +2,11 @@
 
     python scripts/compare_runs.py runs/gpt2-mini runs/mhps-mini-mlp-t3
     python scripts/compare_runs.py runs/* --plot runs/compare.png
+    python scripts/compare_runs.py runs/a runs/b --step 2000   # unfinished runs, at the same step
 
 Prints two tables:
-    quality     parameters, tokens seen, final val and test loss, perplexity,
-                and next-token accuracy
+    quality     parameters, tokens seen, train loss (mean of the last 10 logged
+                steps), final val and test loss, perplexity, and next-token accuracy
     efficiency  FLOPs per token (forward / training step), training throughput,
                 step time, achieved TFLOP/s, peak memory, inference latency
                 and throughput
@@ -42,9 +43,11 @@ def describe(config: dict) -> str:
     return desc + rope + (" llama-style" if llama else "")
 
 
-def load_run(run_dir: Path) -> dict:
+def load_run(run_dir: Path, max_step: int | None = None) -> dict:
     run = json.loads((run_dir / "run.json").read_text())
     rows = [json.loads(line) for line in (run_dir / "log.jsonl").read_text().splitlines() if line]
+    if max_step is not None:  # as if every run had stopped at max_step (no test row unless it ended by then)
+        rows = [r for r in rows if r["step"] <= max_step]
     run["evals"] = [r for r in rows if "val_loss" in r]
     run["train"] = [r for r in rows if "train_loss" in r]
     run["test"] = next((r for r in reversed(rows) if "test_loss" in r), {})
@@ -71,8 +74,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("runs", nargs="+", type=Path)
     parser.add_argument("--plot", type=Path, help="save validation-loss plots to this file")
+    parser.add_argument(
+        "--step", type=int,
+        help="compare the runs at this training step (last evaluation at or before it), e.g. while they are still training",
+    )
     args = parser.parse_args()
-    runs = [load_run(d) for d in args.runs]
+    runs = [load_run(d, args.step) for d in args.runs]
     nan = math.nan
 
     quality = []
@@ -81,13 +88,13 @@ def main() -> None:
         quality.append([
             f"{run['name']} ({describe(run['config'])})",
             run["parameters"] / 1e6, run["parameters_non_embedding"] / 1e6, last.get("tokens", 0) / 1e6,
-            last.get("val_loss", nan), last.get("val_ppl", nan), 100 * last.get("val_acc", nan),
+            mean([r["train_loss"] for r in run["train"][-10:]]), last.get("val_loss", nan), last.get("val_ppl", nan), 100 * last.get("val_acc", nan),
             test.get("test_loss", nan), test.get("test_ppl", nan), 100 * test.get("test_acc", nan),
         ])
     print("Quality")
     print_table(
         [("run", max(len(r[0]) for r in quality) + 2, "s"), ("params M", 10, ".1f"), ("non-emb M", 11, ".1f"), ("tokens M", 10, ".0f"),
-         ("val loss", 10, ".4f"), ("val ppl", 9, ".2f"), ("val acc%", 10, ".2f"),
+         ("train loss", 12, ".4f"), ("val loss", 10, ".4f"), ("val ppl", 9, ".2f"), ("val acc%", 10, ".2f"),
          ("test loss", 11, ".4f"), ("test ppl", 10, ".2f"), ("test acc%", 11, ".2f")],
         quality,
     )
