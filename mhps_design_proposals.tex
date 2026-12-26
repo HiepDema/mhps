@@ -5,6 +5,7 @@
 \usepackage{amssymb}
 \usepackage{mathtools}
 \usepackage{booktabs}
+\usepackage{adjustbox}
 \usepackage{hyperref}
 \usepackage[capitalize,noabbrev]{cleveref}
 
@@ -385,5 +386,245 @@ ablation.
     \item \textbf{Both variants.} Optional causal convolution on the updates,
     and the $\mathcal{T}$--FFN overlap.
 \end{itemize}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Experiments}
+\label{sec:experiments}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+This section reports interim results (as of December 26, 2026). Except for
+the GPT-2-style runs of \cref{sec:exp-mini}, the runs are still training, so
+the medium-scale models are compared at a common training step rather than
+at the end of training.
+
+\subsection{Setup}
+\label{sec:exp-setup}
+
+\paragraph{Data and training.} All models are trained on FineWeb-Edu
+(sample-10BT, about 1B training tokens) with the GPT-2 tokenizer
+($V=50{,}257$) and sequences of $T=1024$ tokens. Every run uses
+$128$ sequences, i.e.\ $131{,}072$ tokens, per optimizer step; runs that do
+not fit in memory use a smaller micro-batch with gradient accumulation, which
+leaves the data and the gradient of each step unchanged. We use AdamW
+($\beta=(0.9,0.95)$, weight decay $0.1$, gradient clipping at $1.0$), a
+linear warmup over $500$ steps, and a cosine decay to $10\%$ of the peak
+learning rate at the last step. The batch order is identical across runs.
+The validation loss is measured every $250$ steps on $50$ micro-batches of
+the validation split, and the test loss once at the end on the test split.
+All results are from a single seed.
+
+\paragraph{Models.}
+\begin{itemize}
+    \item \textbf{Mini (GPT-2 style).} $D=512$, $L=8$, $N=8$, LayerNorm, GELU
+    MLP, biases, and a learned position embedding; peak learning rate
+    $6\times10^{-4}$; $7{,}500$ steps ($983$M tokens).
+    \item \textbf{Medium (LLaMA style).} The GPT-2 medium shape ($D=1024$,
+    $L=24$, $N=16$) with RMSNorm, SwiGLU, no biases, and RoPE applied to the
+    normalized queries and keys inside the attention (position is never
+    written into the streams); peak learning rate $3\times10^{-4}$;
+    $7{,}500$ steps ($983$M tokens).
+    \item \textbf{MHPS-L (LLaMA style).} $D=2048$, $N=16$ ($d=128$),
+    $L=24$, T1 applied per head, and the FFN expansion ratio chosen so that the
+    Transformer body (non-embedding parameters without the LM head) matches the
+    $303.6$M parameters of the medium baseline. These runs use $3{,}000$ steps
+    ($393$M tokens) and are compared with a baseline trained for the same
+    $3{,}000$ steps, since the learning-rate schedule depends on the step budget.
+\end{itemize}
+Stream initialization \emph{distinct} uses one embedding table per role,
+$S_0^{r}=E^{r}[x]$; \emph{mlp\_based} uses a shared table and role-specific
+MLPs, $S_0^{r}=\mathrm{MLP}_r(E[x])$. Unless stated otherwise, $H_0=\mathbf{0}$.
+
+\paragraph{Caveats.} The runs share GPUs with other jobs, so throughput, step
+time, and latency reflect the GPU load rather than the architecture and are
+not reported; FLOPs per token and peak memory are. The validation set is the
+first $50$ micro-batches of the validation split, so runs with a smaller
+micro-batch (MHPS-L) are evaluated on fewer tokens, which adds about
+$\pm0.01$ of noise to their validation loss.
+
+\subsection{Mini Scale (GPT-2 Style)}
+\label{sec:exp-mini}
+
+\begin{table}[h]
+\centering
+\small
+\begin{adjustbox}{max width=\textwidth}
+\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+Model & Params & Non-emb. & GFLOP/tok & Mem. & \multicolumn{2}{c}{Val} & \multicolumn{3}{c}{Test} \\
+\cmidrule(lr){6-7}\cmidrule(l){8-10}
+ & (M) & (M) & (fwd) & (GB) & loss & acc.\ (\%) & loss & ppl & acc.\ (\%) \\
+\midrule
+GPT-2 & 77.2 & 51.0 & 0.119 & 11.2 & \textbf{3.5596} & \textbf{36.05} & \textbf{3.5822} & \textbf{35.95} & \textbf{35.70} \\
+MHPS-G mlp\_based + T1 & 78.8 & 52.6 & 0.122 & 12.9 & 3.6587 & 35.10 & 3.6825 & 39.75 & 34.71 \\
+MHPS-G mlp\_based + T2 (gate bias 0) & 80.4 & 54.1 & 0.125 & 15.0 & 3.6584 & 35.11 & 3.6817 & 39.71 & 34.74 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\caption{Mini scale, final results after $7{,}500$ steps.}
+\label{tab:exp-mini}
+\end{table}
+
+\Cref{tab:exp-mini} shows that MHPS-G trails GPT-2 by $0.10$ in test loss at
+this scale. T2 with a gate bias of $0$, which lets the model overwrite its
+streams from the start of training, is indistinguishable from T1. The
+inability to forget is therefore not the bottleneck. An additional run with
+$H_0=\mathrm{MLP}_H(E[x])$ and the position embedding added to $H_0$ only
+reaches a test loss of $3.6995$, i.e.\ worse than T1 with $H_0=\mathbf{0}$.
+
+\subsection{Medium Scale: MHPS-G (LLaMA Style)}
+\label{sec:exp-mhpsg}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Model & Train loss & Val loss & Val ppl & Val acc.\ (\%) & $\Delta$ val loss \\
+\midrule
+LLaMA & \textbf{3.8236} & \textbf{3.7747} & \textbf{43.58} & \textbf{34.15} & -- \\
+MHPS-G distinct + T2 & 3.8580 & 3.8079 & 45.06 & 33.97 & $+0.033$ \\
+MHPS-G distinct + T1 & 3.8624 & 3.8173 & 45.48 & 33.89 & $+0.043$ \\
+MHPS-G mlp\_based + T1 & 3.9050 & 3.8554 & 47.25 & 33.60 & $+0.081$ \\
+MHPS-G mlp\_based + T3 & 3.9386 & 3.8867 & 48.75 & 33.23 & $+0.112$ \\
+MHPS-G mlp\_based + T2 & 3.9591 & 3.9022 & 49.51 & 33.10 & $+0.128$ \\
+MHPS-G distinct + T3 & 4.0764 & 4.0218 & 55.80 & 31.78 & $+0.247$ \\
+\bottomrule
+\end{tabular}
+\caption{Medium scale, MHPS-G at step $1{,}500$ of $7{,}500$ ($197$M
+tokens). Train loss is the mean over the last $100$ steps; $\Delta$ is the
+gap to the LLaMA baseline.}
+\label{tab:exp-mhpsg-1500}
+\end{table}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Step & LLaMA & \multicolumn{2}{c}{MHPS-G distinct + T1} & \multicolumn{2}{c}{MHPS-G distinct + T2} \\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+ & val loss & val loss & $\Delta$ & val loss & $\Delta$ \\
+\midrule
+500   & 4.7426 & 4.9303 & $+0.188$ & 5.0508 & $+0.308$ \\
+1,000 & 4.0234 & 4.0759 & $+0.053$ & 4.0966 & $+0.073$ \\
+1,500 & 3.7747 & 3.8173 & $+0.043$ & 3.8079 & $+0.033$ \\
+2,000 & 3.6403 & 3.6734 & $+0.033$ & 3.6566 & $+0.016$ \\
+\bottomrule
+\end{tabular}
+\caption{Gap between the best MHPS-G variants and the LLaMA baseline during
+training.}
+\label{tab:exp-mhpsg-gap}
+\end{table}
+
+\begin{table}[h]
+\centering
+\small
+\begin{adjustbox}{max width=\textwidth}
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+Model & Params & Non-emb. & \multicolumn{2}{c}{GFLOP/tok} & Mem. & Train & \multicolumn{2}{c}{Val} \\
+\cmidrule(lr){4-5}\cmidrule(l){8-9}
+ & (M) & (M) & fwd & train & (GB) & loss & loss / ppl & acc.\ (\%) \\
+\midrule
+LLaMA & 406.5 & 355.1 & 0.811 & 2.432 & 20.7 & \textbf{3.6800} & \textbf{3.6403} / \textbf{38.10} & \textbf{35.43} \\
+MHPS-G distinct + T1 & 509.5 & 355.1 & 0.811 & 2.432 & 26.0 & 3.7141 & 3.6734 / 39.39 & 35.18 \\
+MHPS-G distinct + T2 & 519.1 & 364.7 & 0.830 & 2.489 & 32.0 & 3.6970 & 3.6566 / 38.73 & 35.38 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\caption{Medium scale at step $2{,}000$ of $7{,}500$ ($262$M tokens).
+Non-embedding parameters include the LM head.}
+\label{tab:exp-mhpsg-2000}
+\end{table}
+
+\Cref{tab:exp-mhpsg-1500,tab:exp-mhpsg-gap,tab:exp-mhpsg-2000} lead to the
+following observations.
+\begin{itemize}
+    \item \textbf{The gap closes during training.} At the medium scale the best
+    MHPS-G variants are much closer to the baseline than at the mini scale, and
+    the gap keeps shrinking (\cref{tab:exp-mhpsg-gap}). For T2 it roughly halves
+    every $500$ steps, from $+0.073$ to $+0.016$, with a validation accuracy
+    only $0.05$ points below the baseline at step $2{,}000$. For T1 it shrinks
+    by about $0.01$ every $500$ steps.
+    \item \textbf{distinct is better than mlp\_based} for T1 and T2. However,
+    distinct adds two embedding tables ($+103$M parameters at no FLOP cost),
+    and part of its advantage may come from this extra embedding capacity
+    rather than from the persistent streams.
+    \item \textbf{T1 is the clean comparison:} it has exactly the non-embedding
+    parameters and FLOPs of the baseline. T2 adds $2.7\%$ non-embedding
+    parameters and $2.3\%$ FLOPs, worth roughly $0.007$ in loss under standard
+    scaling laws.
+    \item \textbf{T3 does not help} with either initialization, and distinct
+    with T3 is the worst variant.
+    \item \textbf{Memory.} The four persistent streams increase the peak
+    memory by $26\%$ (T1) and $55\%$ (T2, including the gate activations).
+    \item The gap between train and validation loss is the same for all three
+    models ($\approx0.04$), so the extra parameters do not cause overfitting.
+\end{itemize}
+
+\subsection{Medium Scale: MHPS-L (LLaMA Style)}
+\label{sec:exp-mhpsl}
+
+\begin{table}[h]
+\centering
+\small
+\begin{adjustbox}{max width=\textwidth}
+\begin{tabular}{@{}llcccccc@{}}
+\toprule
+$\mathcal{M}$ & $H_0$ & FFN ratio & Train loss & Val loss & Val ppl & Val acc.\ (\%) & $\Delta$ val loss \\
+\midrule
+\multicolumn{3}{@{}l}{LLaMA ($3{,}000$-step baseline)} & \textbf{3.8942} & \textbf{3.8660} & \textbf{47.75} & \textbf{33.39} & -- \\
+M4 & $\mathbf{0}$       & 12 & 4.0702 & 4.0424 & 56.96 & 32.03 & $+0.176$ \\
+M4 & $\mathrm{MLP}_H$  & 11 & 4.2413 & 4.2162 & 67.78 & 30.36 & $+0.350$ \\
+M2 & $\mathrm{MLP}_H$  & 19 & 4.2758 & 4.2510 & 70.18 & 29.85 & $+0.385$ \\
+M3 & $\mathrm{MLP}_H$  & 19 & 4.3357 & 4.3214 & 75.29 & 29.16 & $+0.455$ \\
+M1 & $\mathrm{MLP}_H$  & 19 & 4.3491 & 4.3255 & 75.60 & 29.05 & $+0.460$ \\
+M2 & $\mathbf{0}$       & 20 & 4.4354 & 4.4072 & 82.04 & 28.66 & $+0.541$ \\
+M3 & $\mathbf{0}$       & 20 & 4.5232 & 4.4949 & 89.56 & 27.86 & $+0.629$ \\
+M1 & $\mathbf{0}$       & 20 & 4.5800 & 4.5608 & 95.66 & 26.89 & $+0.695$ \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\caption{MHPS-L (mlp\_based initialization, T1) with $H_0=\mathbf{0}$ or
+$H_0=\mathrm{MLP}_H(E[x])$, at step $1{,}300$ of $3{,}000$. Train loss is the
+mean over the last $100$ steps; validation is from step $1{,}250$.}
+\label{tab:exp-mhpsl}
+\end{table}
+
+\Cref{tab:exp-mhpsl} shows that MHPS-L is well behind the baseline, by $0.18$
+to $0.70$, i.e.\ much further than MHPS-G. Each head only keeps a
+$128$-dimensional hidden stream and a head-wise FFN, and communicates with
+the other heads only through attention and $\mathcal{M}$.
+\begin{itemize}
+    \item \textbf{Stronger mixing is better:} M4 $<$ M2 $<$ M3 $\approx$ M1.
+    The cheap channel shuffle (M2) outperforms the content-dependent attention
+    across heads (M3).
+    \item \textbf{$H_0=\mathrm{MLP}_H(E[x])$ helps M1--M3 substantially}
+    ($0.16$--$0.24$): with weak mixing, a local hidden stream that starts from
+    zero lacks token information.
+    \item \textbf{M4 behaves the opposite way}: $H_0=\mathbf{0}$ is $0.17$
+    better. This single-seed result still needs to be confirmed with the final
+    test losses; M4 with $H_0=\mathrm{MLP}_H$ has finished with a test loss of
+    $3.8448$.
+\end{itemize}
+
+\subsection{Summary and Next Steps}
+
+The most promising variant is MHPS-G with distinct initialization and T2,
+followed by T1, which is the cleaner comparison at matched parameters and
+FLOPs. Among the MHPS-L variants, M4 with $H_0=\mathbf{0}$ is the best, and M2
+with $H_0=\mathrm{MLP}_H$ is the best structured mixing. To support a claim
+of parity or improvement over the baseline, the next steps are:
+\begin{enumerate}
+    \item the final test losses after $7{,}500$ steps;
+    \item an efficiency benchmark of all models on the same idle GPU with
+    \texttt{torch.compile};
+    \item a parameter-matched control for T2 (a smaller FFN for T2, or a larger
+    one for the baseline);
+    \item a second seed for T2 and the baseline, since the current gap of
+    $0.016$ is comparable to the seed-to-seed variance;
+    \item MHPS-G distinct with $H_0=E^{H}[x]$, and MHPS-L M2/M4 with distinct
+    initialization.
+\end{enumerate}
 
 \end{document}
