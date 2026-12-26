@@ -53,6 +53,7 @@ def add_model_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     shared.add_argument("--n-layers", type=int, help="override the preset's L")
     shared.add_argument("--n-heads", type=int, help="override the preset's N (1 = single-head MHPS)")
     shared.add_argument("--ffn-mult", type=int, default=4, help="MLP hidden size = ffn_mult * D (2/3 of it for SwiGLU)")
+    shared.add_argument("--ffn-hidden", type=int, help="explicit MLP hidden size (overrides --ffn-mult)")
     shared.add_argument("--dropout", type=float, default=0.0)
 
     arch = parser.add_argument_group("components (shared by MHPS and the baseline; defaults from --arch)")
@@ -124,6 +125,7 @@ def config_from_args(args: argparse.Namespace) -> BaseLMConfig:
         max_seq_len=args.max_seq_len,
         rope_theta=args.rope_theta,
         ffn_mult=args.ffn_mult,
+        ffn_hidden=args.ffn_hidden,
         dropout=args.dropout,
         **components,
         **sizes,

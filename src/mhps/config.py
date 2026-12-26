@@ -48,6 +48,7 @@ class BaseLMConfig:
     norm: Norm = "layernorm"  # "rmsnorm": LLaMA RMSNorm (no bias) everywhere a LayerNorm would be
     mlp: MLPType = "gelu"  # "swiglu": LLaMA gated MLP with hidden size 2/3 * ffn_mult * D
     ffn_mult: int = 4  # MLP hidden size = ffn_mult * D (GELU)
+    ffn_hidden: int | None = None  # explicit MLP hidden size (overrides ffn_mult), e.g. to match parameter counts
     bias: bool = True  # biases in Linear layers and LayerNorms, as in GPT-2
     norm_eps: float = 1e-5
     dropout: float = 0.0
@@ -78,8 +79,10 @@ class BaseLMConfig:
 
         SwiGLU has three matrices instead of two, so as in LLaMA its width is
         2/3 of the GELU width (rounded up to a multiple of 64), which keeps the
-        MLP parameter count close to GPT-2's.
+        MLP parameter count close to GPT-2's. ``ffn_hidden`` overrides both.
         """
+        if self.ffn_hidden is not None:
+            return self.ffn_hidden
         if self.mlp == "swiglu":
             return -(-2 * self.ffn_mult * self.d_model // 3 // 64) * 64
         return self.ffn_mult * self.d_model
