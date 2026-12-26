@@ -193,6 +193,26 @@ if ! cuda_ok; then
     log "WARNING: training on CPU"
 fi
 
+# torch.compile has Triton build a small C helper against Python.h. Servers
+# without python3.X-dev lack it, so unpack libpython3.X-dev into the cache
+# (apt-get download + dpkg -x, no root needed) and point gcc at it.
+if [[ " $TRAIN_ARGS " == *" --compile "* ]]; then
+    py_include=$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')
+    if [[ ! -f $py_include/Python.h ]]; then
+        py_ver=$("$PY" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+        py_arch=$("$PY" -c 'import sysconfig; print(sysconfig.get_config_var("MULTIARCH") or "")')
+        pydev=$CACHE_DIR/pydev
+        if [[ ! -f $pydev/usr/include/python$py_ver/Python.h ]]; then
+            log "Python.h missing in $py_include; unpacking libpython$py_ver-dev into $pydev"
+            mkdir -p "$pydev/deb"
+            (cd "$pydev/deb" && apt-get download "libpython$py_ver-dev" && dpkg -x libpython"$py_ver"-dev_*.deb "$pydev") \
+                || log "WARNING: could not unpack the Python headers; torch.compile will fail"
+        fi
+        export C_INCLUDE_PATH=$pydev/usr/include/python$py_ver:$pydev/usr/include/$py_arch/python$py_ver:$pydev/usr/include${C_INCLUDE_PATH:+:$C_INCLUDE_PATH}
+        log "torch.compile: Python headers from $pydev"
+    fi
+fi
+
 # --- 3. Tests -----------------------------------------------------------------
 
 step "3/6 tests"
