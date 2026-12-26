@@ -44,9 +44,18 @@ if [[ ${1:-} == stop ]]; then
     for session in $(tmux ls -F '#{session_name}' 2> /dev/null | grep -E "^mhpsl-M[1-4]-$suffix\$" || true); do
         tmux kill-session -t "$session" && echo "killed tmux session $session"
     done
-    sleep 5
-    pkill -f "train.py.*--out-dir $REPO_DIR/runs/medium-llama-RoPE-MHPSL-T1-M[1-4]-$tag-" \
-        && echo "killed leftover training processes" || true
+    # A process holding ~40 GB takes a while to exit; wait until the GPUs are free.
+    pattern="train.py.*--out-dir $REPO_DIR/runs/medium-llama-RoPE-MHPSL-T1-M[1-4]-$tag-"
+    for _ in $(seq 24); do
+        pgrep -f "$pattern" > /dev/null || break
+        pkill -f "$pattern" || true
+        sleep 5
+    done
+    if pgrep -f "$pattern" > /dev/null; then
+        pkill -9 -f "$pattern" || true
+        sleep 5
+    fi
+    pgrep -af "$pattern" || echo "all training processes of the set have exited"
     exit 0
 fi
 
@@ -111,6 +120,8 @@ for i in "${!RUNS[@]}"; do
     printf 'GPU %s  tmux %-12s  start +%4ss  runs/%s\n' "$gpu" "$session" "$delay" "$name"
     if [[ $DRY_RUN == 1 ]]; then
         echo "    $cmd"
+    elif pgrep -f "train.py.*--out-dir $REPO_DIR/runs/$name( |\$)" > /dev/null; then
+        echo "    skipped: a training process of this run is still alive or exiting; wait and run again"
     elif tmux has-session -t "$session" 2> /dev/null; then
         echo "    skipped: tmux session $session already exists (bash scripts/sweep_mhpsl.sh stop $SET)"
     else
