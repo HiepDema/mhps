@@ -33,6 +33,8 @@ def describe(config: dict) -> str:
         desc += f" ({config['t3_alpha']})"
     if config["variant"] == "local":
         desc += f" M={config['mixing']}"
+    if config.get("h0") == "mlp":
+        desc += " H0=mlp" + ("" if config.get("stream_pos", True) else " PE=H0-only")
     return desc + rope + (" llama-style" if llama else "")
 
 

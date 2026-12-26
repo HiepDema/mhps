@@ -156,6 +156,8 @@ choices:
 | `--variant` | `global`, `local` | MHPS-G or MHPS-L |
 | `--init` | `distinct`, `mlp_based` | $E^Q, E^K, E^V$, or a shared embedding + $\mathrm{MLP}_Q, \mathrm{MLP}_K, \mathrm{MLP}_V$ |
 | `--init-mlp-hidden`, `--init-activations` | int; 3 of `gelu`, `silu`, `relu`, `tanh` | options of `mlp_based` |
+| `--h0`, `--h0-activation` | `zero` (default), `mlp`; activation (default `gelu`) | initial hidden stream: $H_0 = 0$, or $H_0 = \mathrm{MLP}_H(E[x]) + \mathrm{wpe}$ on the shared table (`mlp_based` only) |
+| `--no-stream-pos` | flag | add the learned position embedding to $H_0$ only, not to $S^Q_0, S^K_0, S^V_0$ (requires `--h0 mlp`) |
 | `--transition` | `identity`, `t1`, `t2`, `t3` (registered names) | transition function $\mathcal{T}$ |
 | `--t2-gate-rank`, `--t2-gate-bias` | int (default 64); float (default 2.0) | rank $k$ and initial bias of the T2 gate |
 | `--t3-alpha` | `static`, `dynamic` (default) | T3 stream-mixing matrix $\alpha$: learned per head, or token-dependent |

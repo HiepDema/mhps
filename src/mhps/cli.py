@@ -24,6 +24,7 @@ from .config import (
     INIT_ACTIVATIONS,
     BaseLMConfig,
     GPT2Config,
+    HiddenInit,
     MHPSConfig,
     MLPType,
     Norm,
@@ -83,6 +84,15 @@ def add_model_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         "--init-activations", nargs=3, choices=INIT_ACTIVATIONS, default=list(DEFAULT_INIT_ACTIVATIONS),
         metavar=("PHI_Q", "PHI_K", "PHI_V"), help="activations of the init MLPs (mlp_based)",
     )
+    mhps.add_argument(
+        "--h0", choices=get_args(HiddenInit), default="zero",
+        help="initial hidden stream: zero (H_0 = 0), or mlp (H_0 = MLP_H(E[x]) + wpe; mlp_based only)",
+    )
+    mhps.add_argument("--h0-activation", choices=INIT_ACTIVATIONS, default="gelu", help="activation of MLP_H (--h0 mlp)")
+    mhps.add_argument(
+        "--no-stream-pos", dest="stream_pos", action="store_false",
+        help="add the learned position embedding to H_0 only, not to S^Q_0, S^K_0, S^V_0 (requires --h0 mlp)",
+    )
     mhps.add_argument("--transition", choices=sorted(TRANSITIONS), default="identity", help="transition function T")
     mhps.add_argument("--mixing", choices=sorted(MIXINGS), default="identity", help="cross-head mixing M (local only)")
     mhps.add_argument("--t2-gate-rank", type=int, default=64, help="rank k of the T2 gate")
@@ -120,6 +130,9 @@ def config_from_args(args: argparse.Namespace) -> BaseLMConfig:
         init=args.init,
         init_mlp_hidden=args.init_mlp_hidden,
         init_activations=tuple(args.init_activations),
+        h0=args.h0,
+        h0_activation=args.h0_activation,
+        stream_pos=args.stream_pos,
         transition=args.transition,
         mixing=args.mixing,
         t2_gate_rank=args.t2_gate_rank,

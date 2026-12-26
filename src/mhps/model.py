@@ -17,8 +17,9 @@ class MHPSModel(CausalLM):
     """Causal language model with Multi-Head Persistent Streams.
 
     The state S_l = (P_l, H_l) evolves through L layers. P_0 comes from the
-    stream embedding and H_0 = 0. Logits are LN(H_L) W_LM, where for MHPS-L
-    the local hidden streams are concatenated first.
+    stream embedding and H_0 = 0 (or H_0 = MLP_H(E[x]) with h0="mlp"). Logits
+    are LN(H_L) W_LM, where for MHPS-L the local hidden streams are
+    concatenated first.
     """
 
     config: MHPSConfig
@@ -43,8 +44,9 @@ class MHPSModel(CausalLM):
 
     def hidden_states(self, input_ids: Tensor) -> Tensor:
         batch_size, seq_len = input_ids.shape
-        p = self.embedding(input_ids)
-        h = self.initial_hidden(batch_size, seq_len, ref=p.q)
+        p, h = self.embedding(input_ids)
+        if h is None:
+            h = self.initial_hidden(batch_size, seq_len, ref=p.q)
         for block in self.blocks:
             p, h = block(p, h)
         # flatten(2) is a no-op for (B, T, D) and concatenates heads for (B, T, N, d).

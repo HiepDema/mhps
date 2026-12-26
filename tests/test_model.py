@@ -150,6 +150,70 @@ def test_local_heads_communicate_only_through_mixing() -> None:
             assert torch.allclose(s[:, :, 1:], s_p[:, :, 1:]), f"T reads other heads ({transition})"
 
 
+def test_h0_from_mlp() -> None:
+    """h0="mlp": H_0 = MLP_H(E[x]) (+ wpe), and stream_pos=False moves wpe from the streams to H_0 only."""
+    torch.manual_seed(0)
+    for variant, transition in (("global", "t1"), ("local", "t1")):
+        for stream_pos in (True, False):
+            cfg = _config(variant=variant, init="mlp_based", transition=transition, h0="mlp", stream_pos=stream_pos)
+            model = MHPSModel(cfg)
+            ids = torch.randint(0, VOCAB, (2, 12))
+            out = model(ids, labels=ids)
+            out.loss.backward()
+            assert all(p.grad is not None for p in model.parameters()), (variant, stream_pos)
+            model.eval()
+            perturbed = ids.clone()
+            perturbed[:, -1] = (ids[:, -1] + 1) % VOCAB
+            with torch.no_grad():
+                a, b = model(ids).logits, model(perturbed).logits
+            assert torch.allclose(a[:, :-1], b[:, :-1], atol=1e-5), "future token leaked into the past"
+
+            same = torch.full((1, 6), 5)  # one token repeated: only positions differ
+            with torch.no_grad():
+                p0, h0 = model.embedding(same)
+            expected = (1, 6, cfg.d_model) if variant == "global" else (1, 6, cfg.n_heads, cfg.head_dim)
+            assert h0.shape == expected and h0.any()
+            assert not torch.allclose(h0[:, 0], h0[:, 1]), "H_0 carries no position"
+            assert torch.allclose(p0.q[:, 0], p0.q[:, 1]) == (not stream_pos), "position in the streams"
+
+    base = MHPSModel(_config(init="mlp_based", transition="t1"))
+    with_h0 = MHPSModel(_config(init="mlp_based", transition="t1", h0="mlp"))
+    assert with_h0.num_parameters() - base.num_parameters() == 2 * 32 * 32 + 2 * 32  # MLP_H, hidden = D
+    assert base.embedding(torch.zeros(1, 3, dtype=torch.long))[1] is None
+
+
+def test_h0_from_mlp() -> None:
+    """h0="mlp": H_0 = MLP_H(E[x]) (+ wpe), and stream_pos=False moves wpe from the streams to H_0 only."""
+    torch.manual_seed(0)
+    for variant in ("global", "local"):
+        for stream_pos in (True, False):
+            cfg = _config(variant=variant, init="mlp_based", transition="t1", h0="mlp", stream_pos=stream_pos)
+            model = MHPSModel(cfg)
+            ids = torch.randint(0, VOCAB, (2, 12))
+            out = model(ids, labels=ids)
+            out.loss.backward()
+            assert all(p.grad is not None for p in model.parameters()), (variant, stream_pos)
+            model.eval()
+            perturbed = ids.clone()
+            perturbed[:, -1] = (ids[:, -1] + 1) % VOCAB
+            with torch.no_grad():
+                a, b = model(ids).logits, model(perturbed).logits
+            assert torch.allclose(a[:, :-1], b[:, :-1], atol=1e-5), "future token leaked into the past"
+
+            same = torch.full((1, 6), 5)  # one token repeated: only positions differ
+            with torch.no_grad():
+                p0, h0 = model.embedding(same)
+            expected = (1, 6, cfg.d_model) if variant == "global" else (1, 6, cfg.n_heads, cfg.head_dim)
+            assert h0.shape == expected and h0.any()
+            assert not torch.allclose(h0[:, 0], h0[:, 1]), "H_0 carries no position"
+            assert torch.allclose(p0.q[:, 0], p0.q[:, 1]) == (not stream_pos), "position in the streams"
+
+    base = MHPSModel(_config(init="mlp_based", transition="t1"))
+    with_h0 = MHPSModel(_config(init="mlp_based", transition="t1", h0="mlp"))
+    assert with_h0.num_parameters() - base.num_parameters() == 2 * 32 * 32 + 2 * 32  # MLP_H, hidden = D
+    assert base.embedding(torch.zeros(1, 3, dtype=torch.long))[1] is None
+
+
 def test_local_t1_with_m4() -> None:
     """MHPS-L + T1 + M4: runs, stays causal, M4 is the identity at init and
     then mixes heads; parameter counts follow the per-head T1 and the D x D W^M."""
@@ -279,6 +343,12 @@ def test_config_validation() -> None:
         _expect_raises(ValueError, lambda: MHPSModel(_config(variant="local", transition=transition)))
     _expect_raises(ValueError, lambda: _config(t2_gate_rank=0))
     _expect_raises(ValueError, lambda: _config(t3_alpha="learned"))
+    _expect_raises(ValueError, lambda: _config(h0="mlp"))  # needs init="mlp_based"
+    _expect_raises(ValueError, lambda: _config(init="mlp_based", stream_pos=False))  # needs h0="mlp"
+    _expect_raises(ValueError, lambda: _config(init="mlp_based", h0="mlp", h0_activation="swish"))
+    _expect_raises(ValueError, lambda: _config(h0="mlp"))  # needs init="mlp_based"
+    _expect_raises(ValueError, lambda: _config(init="mlp_based", stream_pos=False))  # needs h0="mlp"
+    _expect_raises(ValueError, lambda: _config(init="mlp_based", h0="mlp", h0_activation="swish"))
 
 
 if __name__ == "__main__":

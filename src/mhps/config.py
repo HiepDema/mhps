@@ -23,6 +23,7 @@ ARCHS: dict[str, dict] = {
     "llama": dict(norm="rmsnorm", mlp="swiglu", bias=False, pos_emb="rope"),
 }
 StreamInit = Literal["distinct", "mlp_based"]
+HiddenInit = Literal["zero", "mlp"]
 T3Alpha = Literal["static", "dynamic"]
 
 INIT_ACTIVATIONS = ("gelu", "silu", "relu", "tanh")
@@ -115,6 +116,15 @@ class MHPSConfig(BaseLMConfig):
     init_mlp_hidden: int | None = None  # "mlp_based" only; defaults to d_model
     init_activations: tuple[str, str, str] = DEFAULT_INIT_ACTIVATIONS  # "mlp_based" only
 
+    # Initial hidden stream H_0.
+    # "zero" -> H_0 = 0 (the paper)
+    # "mlp"  -> H_0 = MLP_H(E[x]) (+ wpe), a fourth role MLP on the shared table ("mlp_based" only)
+    h0: HiddenInit = "zero"
+    h0_activation: str = "gelu"  # phi_H of MLP_H
+    # Whether the learned position embedding is added to S^Q_0, S^K_0, S^V_0.
+    # False (requires h0="mlp") adds it to H_0 only.
+    stream_pos: bool = True
+
     # Registered names of the transition function T and the cross-head
     # mixing function M (the latter is only used by MHPS-L).
     transition: str = "identity"
@@ -131,6 +141,14 @@ class MHPSConfig(BaseLMConfig):
             raise ValueError(f"variant must be 'global' or 'local', got {self.variant!r}")
         if self.init not in ("distinct", "mlp_based"):
             raise ValueError(f"init must be 'distinct' or 'mlp_based', got {self.init!r}")
+        if self.h0 not in ("zero", "mlp"):
+            raise ValueError(f"h0 must be 'zero' or 'mlp', got {self.h0!r}")
+        if self.h0 == "mlp" and self.init != "mlp_based":
+            raise ValueError("h0='mlp' reads the shared embedding table and requires init='mlp_based'")
+        if self.h0_activation not in INIT_ACTIVATIONS:
+            raise ValueError(f"unknown h0_activation {self.h0_activation!r}; choose from {list(INIT_ACTIVATIONS)}")
+        if not self.stream_pos and self.h0 != "mlp":
+            raise ValueError("stream_pos=False puts positions only into H_0 and requires h0='mlp'")
         if self.t2_gate_rank < 1:
             raise ValueError(f"t2_gate_rank must be positive, got {self.t2_gate_rank}")
         if self.t3_alpha not in ("static", "dynamic"):

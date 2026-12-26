@@ -1,10 +1,14 @@
-"""Stream initialization: token ids -> initial attention streams P_0.
+"""Stream initialization: token ids -> initial attention streams P_0 (and H_0).
 
 As in GPT-2, a learned position embedding wpe is added to the token
 representation. In MHPS a single wpe table is shared and added to each of
 S^Q_0, S^K_0, and S^V_0, followed by the GPT-2 embedding dropout. With
 pos_emb="rope" there is no wpe (S^r_0 is the token term alone) and position
 enters through the attention instead.
+
+With h0="mlp" (mlp_based only), the hidden stream also starts from the token,
+H_0 = MLP_H(E[x]) + wpe, instead of H_0 = 0; stream_pos=False then adds wpe to
+H_0 only.
 """
 
 from __future__ import annotations
@@ -24,25 +28,40 @@ _ACTIVATIONS: dict[str, type[nn.Module]] = {
 
 
 class _StreamEmbedding(nn.Module):
-    """Adds position embeddings and dropout, then splits each stream into heads."""
+    """Adds position embeddings and dropout, then splits each stream into heads.
+
+    ``forward`` returns (P_0, H_0), where H_0 is None when the model starts
+    from H_0 = 0.
+    """
 
     def __init__(self, config: MHPSConfig) -> None:
         super().__init__()
         self.n_heads = config.n_heads
         self.max_seq_len = config.max_seq_len
+        self.local = config.variant == "local"
+        self.stream_pos = config.stream_pos
         self.wpe = nn.Embedding(config.max_seq_len, config.d_model) if config.pos_emb == "learned" else None
         self.drop = nn.Dropout(config.dropout)
 
-    def _to_streams(self, q: Tensor, k: Tensor, v: Tensor) -> AttentionStreams:
+    def _to_streams(
+        self, q: Tensor, k: Tensor, v: Tensor, h: Tensor | None = None
+    ) -> tuple[AttentionStreams, Tensor | None]:
         seq_len = q.shape[1]
         if seq_len > self.max_seq_len:
             raise ValueError(f"sequence length {seq_len} exceeds max_seq_len {self.max_seq_len}")
         if self.wpe is not None:
             pos_emb = self.wpe(torch.arange(seq_len, device=q.device))  # (T, D)
-            q, k, v = q + pos_emb, k + pos_emb, v + pos_emb
+            if self.stream_pos:
+                q, k, v = q + pos_emb, k + pos_emb, v + pos_emb
+            if h is not None:
+                h = h + pos_emb
         # (B, T, D) -> (B, T, N, d): N contiguous d-dimensional segments.
         q, k, v = (self.drop(s).unflatten(-1, (self.n_heads, -1)) for s in (q, k, v))
-        return AttentionStreams(q, k, v)
+        if h is not None:
+            h = self.drop(h)
+            if self.local:
+                h = h.unflatten(-1, (self.n_heads, -1))
+        return AttentionStreams(q, k, v), h
 
 
 class DistinctEmbedding(_StreamEmbedding):
@@ -54,7 +73,7 @@ class DistinctEmbedding(_StreamEmbedding):
         self.k = nn.Embedding(config.vocab_size, config.d_model)
         self.v = nn.Embedding(config.vocab_size, config.d_model)
 
-    def forward(self, input_ids: Tensor) -> AttentionStreams:
+    def forward(self, input_ids: Tensor) -> tuple[AttentionStreams, Tensor | None]:
         return self._to_streams(self.q(input_ids), self.k(input_ids), self.v(input_ids))
 
 
@@ -72,7 +91,10 @@ class RoleMLP(nn.Module):
 
 
 class MLPBasedEmbedding(_StreamEmbedding):
-    """init="mlp_based": S^r_{0,t} = MLP_r(E[x_t]) (+ wpe[t]), one shared table and role-specific MLPs."""
+    """init="mlp_based": S^r_{0,t} = MLP_r(E[x_t]) (+ wpe[t]), one shared table and role-specific MLPs.
+
+    With h0="mlp", a fourth MLP gives H_{0,t} = MLP_H(E[x_t]) (+ wpe[t]).
+    """
 
     def __init__(self, config: MHPSConfig) -> None:
         super().__init__(config)
@@ -82,10 +104,12 @@ class MLPBasedEmbedding(_StreamEmbedding):
         self.q = RoleMLP(config.d_model, hidden, act_q)
         self.k = RoleMLP(config.d_model, hidden, act_k)
         self.v = RoleMLP(config.d_model, hidden, act_v)
+        self.h = RoleMLP(config.d_model, hidden, config.h0_activation) if config.h0 == "mlp" else None
 
-    def forward(self, input_ids: Tensor) -> AttentionStreams:
+    def forward(self, input_ids: Tensor) -> tuple[AttentionStreams, Tensor | None]:
         e = self.token(input_ids)
-        return self._to_streams(self.q(e), self.k(e), self.v(e))
+        h = self.h(e) if self.h is not None else None
+        return self._to_streams(self.q(e), self.k(e), self.v(e), h)
 
 
 _STREAM_EMBEDDINGS: dict[str, type[_StreamEmbedding]] = {

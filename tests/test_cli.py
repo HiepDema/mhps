@@ -85,6 +85,20 @@ def test_transition_options() -> None:
     assert build_model(config).blocks[0].transition.alpha.shape == (4, 3, 3)
 
 
+def test_h0_options() -> None:
+    config = config_from_args(_parse(["--init", "mlp_based", "--h0", "mlp", "--h0-activation", "silu", "--no-stream-pos", *SMALL]))
+    assert (config.h0, config.h0_activation, config.stream_pos) == ("mlp", "silu", False)
+    config = config_from_args(_parse(SMALL))
+    assert (config.h0, config.stream_pos) == ("zero", True)
+
+
+def test_h0_options() -> None:
+    config = config_from_args(_parse(["--init", "mlp_based", "--h0", "mlp", "--h0-activation", "silu", "--no-stream-pos", *SMALL]))
+    assert (config.h0, config.h0_activation, config.stream_pos) == ("mlp", "silu", False)
+    config = config_from_args(_parse(SMALL))
+    assert (config.h0, config.stream_pos) == ("zero", True)
+
+
 def test_invalid_choices_are_rejected() -> None:
     for argv in (
         ["--init", "shared"], ["--variant", "hybrid"], ["--transition", "missing"], ["--model", "llama"],
