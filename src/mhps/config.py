@@ -124,6 +124,9 @@ class MHPSConfig(BaseLMConfig):
     # Whether the learned position embedding is added to S^Q_0, S^K_0, S^V_0.
     # False (requires h0="mlp") adds it to H_0 only.
     stream_pos: bool = True
+    # Explicit subset of ("h", "q", "k", "v") that receives the learned position
+    # embedding; overrides stream_pos. None keeps the stream_pos behavior.
+    pos_targets: tuple[str, ...] | None = None
 
     # Registered names of the transition function T and the cross-head
     # mixing function M (the latter is only used by MHPS-L).
@@ -149,6 +152,14 @@ class MHPSConfig(BaseLMConfig):
             raise ValueError(f"unknown h0_activation {self.h0_activation!r}; choose from {list(INIT_ACTIVATIONS)}")
         if not self.stream_pos and self.h0 != "mlp":
             raise ValueError("stream_pos=False puts positions only into H_0 and requires h0='mlp'")
+        if self.pos_targets is not None:
+            self.pos_targets = tuple(self.pos_targets)
+            if not self.pos_targets or set(self.pos_targets) - {"h", "q", "k", "v"}:
+                raise ValueError(f"pos_targets must be a non-empty subset of h, q, k, v; got {self.pos_targets}")
+            if "h" in self.pos_targets and self.h0 != "mlp":
+                raise ValueError("pos_targets with 'h' requires h0='mlp'")
+            if self.pos_emb != "learned":
+                raise ValueError("pos_targets selects where the learned position table goes; use pos_emb='learned'")
         if self.t2_gate_rank < 1:
             raise ValueError(f"t2_gate_rank must be positive, got {self.t2_gate_rank}")
         if self.t3_alpha not in ("static", "dynamic"):
@@ -159,6 +170,14 @@ class MHPSConfig(BaseLMConfig):
         unknown = set(self.init_activations) - set(INIT_ACTIVATIONS)
         if unknown:
             raise ValueError(f"unknown activations {sorted(unknown)}; choose from {list(INIT_ACTIVATIONS)}")
+
+    @property
+    def position_targets(self) -> frozenset[str]:
+        """Initial streams that receive the learned position embedding."""
+        if self.pos_targets is not None:
+            return frozenset(self.pos_targets)
+        targets = {"q", "k", "v"} if self.stream_pos else set()
+        return frozenset(targets | ({"h"} if self.h0 == "mlp" else set()))
 
     @property
     def headwise_ffn_hidden_dim(self) -> int:

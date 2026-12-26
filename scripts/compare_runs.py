@@ -34,7 +34,11 @@ def describe(config: dict) -> str:
     if config["variant"] == "local":
         desc += f" M={config['mixing']}"
     if config.get("h0") == "mlp":
-        desc += " H0=mlp" + ("" if config.get("stream_pos", True) else " PE=H0-only")
+        desc += " H0=mlp"
+    if config.get("pos_targets"):
+        desc += " PE=" + "".join(sorted(config["pos_targets"], key="hqkv".index)).upper()
+    elif config.get("h0") == "mlp" and not config.get("stream_pos", True):
+        desc += " PE=H"
     return desc + rope + (" llama-style" if llama else "")
 
 

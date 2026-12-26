@@ -89,14 +89,9 @@ def test_h0_options() -> None:
     config = config_from_args(_parse(["--init", "mlp_based", "--h0", "mlp", "--h0-activation", "silu", "--no-stream-pos", *SMALL]))
     assert (config.h0, config.h0_activation, config.stream_pos) == ("mlp", "silu", False)
     config = config_from_args(_parse(SMALL))
-    assert (config.h0, config.stream_pos) == ("zero", True)
-
-
-def test_h0_options() -> None:
-    config = config_from_args(_parse(["--init", "mlp_based", "--h0", "mlp", "--h0-activation", "silu", "--no-stream-pos", *SMALL]))
-    assert (config.h0, config.h0_activation, config.stream_pos) == ("mlp", "silu", False)
-    config = config_from_args(_parse(SMALL))
-    assert (config.h0, config.stream_pos) == ("zero", True)
+    assert (config.h0, config.stream_pos, config.pos_targets) == ("zero", True, None)
+    config = config_from_args(_parse(["--arch", "llama", "--pos-emb", "learned", "--init", "mlp_based", "--pos-targets", "v", *SMALL]))
+    assert config.position_targets == {"v"} and config.pos_emb == "learned"
 
 
 def test_invalid_choices_are_rejected() -> None:

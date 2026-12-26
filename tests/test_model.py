@@ -153,38 +153,6 @@ def test_local_heads_communicate_only_through_mixing() -> None:
 def test_h0_from_mlp() -> None:
     """h0="mlp": H_0 = MLP_H(E[x]) (+ wpe), and stream_pos=False moves wpe from the streams to H_0 only."""
     torch.manual_seed(0)
-    for variant, transition in (("global", "t1"), ("local", "t1")):
-        for stream_pos in (True, False):
-            cfg = _config(variant=variant, init="mlp_based", transition=transition, h0="mlp", stream_pos=stream_pos)
-            model = MHPSModel(cfg)
-            ids = torch.randint(0, VOCAB, (2, 12))
-            out = model(ids, labels=ids)
-            out.loss.backward()
-            assert all(p.grad is not None for p in model.parameters()), (variant, stream_pos)
-            model.eval()
-            perturbed = ids.clone()
-            perturbed[:, -1] = (ids[:, -1] + 1) % VOCAB
-            with torch.no_grad():
-                a, b = model(ids).logits, model(perturbed).logits
-            assert torch.allclose(a[:, :-1], b[:, :-1], atol=1e-5), "future token leaked into the past"
-
-            same = torch.full((1, 6), 5)  # one token repeated: only positions differ
-            with torch.no_grad():
-                p0, h0 = model.embedding(same)
-            expected = (1, 6, cfg.d_model) if variant == "global" else (1, 6, cfg.n_heads, cfg.head_dim)
-            assert h0.shape == expected and h0.any()
-            assert not torch.allclose(h0[:, 0], h0[:, 1]), "H_0 carries no position"
-            assert torch.allclose(p0.q[:, 0], p0.q[:, 1]) == (not stream_pos), "position in the streams"
-
-    base = MHPSModel(_config(init="mlp_based", transition="t1"))
-    with_h0 = MHPSModel(_config(init="mlp_based", transition="t1", h0="mlp"))
-    assert with_h0.num_parameters() - base.num_parameters() == 2 * 32 * 32 + 2 * 32  # MLP_H, hidden = D
-    assert base.embedding(torch.zeros(1, 3, dtype=torch.long))[1] is None
-
-
-def test_h0_from_mlp() -> None:
-    """h0="mlp": H_0 = MLP_H(E[x]) (+ wpe), and stream_pos=False moves wpe from the streams to H_0 only."""
-    torch.manual_seed(0)
     for variant in ("global", "local"):
         for stream_pos in (True, False):
             cfg = _config(variant=variant, init="mlp_based", transition="t1", h0="mlp", stream_pos=stream_pos)
@@ -212,6 +180,30 @@ def test_h0_from_mlp() -> None:
     with_h0 = MHPSModel(_config(init="mlp_based", transition="t1", h0="mlp"))
     assert with_h0.num_parameters() - base.num_parameters() == 2 * 32 * 32 + 2 * 32  # MLP_H, hidden = D
     assert base.embedding(torch.zeros(1, 3, dtype=torch.long))[1] is None
+
+
+def test_pos_targets() -> None:
+    """pos_targets puts the learned position embedding into exactly the chosen initial streams."""
+    torch.manual_seed(0)
+    same = torch.full((1, 6), 5)  # one token repeated: only positions differ
+    cases = [
+        (dict(init="mlp_based", pos_targets=("v",)), {"v"}),
+        (dict(init="mlp_based", h0="mlp", pos_targets=("h",)), {"h"}),
+        (dict(init="distinct", pos_targets=("q", "k")), {"q", "k"}),
+        (dict(init="mlp_based", h0="mlp", stream_pos=False), {"h"}),  # legacy flag
+        (dict(init="mlp_based"), {"q", "k", "v"}),  # default
+    ]
+    for variant in ("global", "local"):
+        for kwargs, expected in cases:
+            model = MHPSModel(_config(variant=variant, transition="t1", **kwargs)).eval()
+            assert model.config.position_targets == expected, kwargs
+            with torch.no_grad():
+                p0, h0 = model.embedding(same)
+                model(same)
+            streams = {"q": p0.q, "k": p0.k, "v": p0.v, **({"h": h0} if h0 is not None else {})}
+            for name, s in streams.items():
+                varies = not torch.allclose(s[:, 0], s[:, 1])
+                assert varies == (name in expected), (variant, kwargs, name)
 
 
 def test_local_t1_with_m4() -> None:
@@ -249,6 +241,90 @@ def test_local_t1_with_m4() -> None:
     m4 = d_model * d_model + d_model
     assert MHPSModel(_config(variant="local", transition="t1")).num_parameters() - base == n_layers * t1
     assert MHPSModel(cfg).num_parameters() - base == n_layers * (t1 + m4)
+
+
+def test_local_designs_tl_and_m1_to_m4() -> None:
+    """Every MHPS-L combination of T in {t1, tl} and M in {m1, m2, m3, m4}: runs,
+    stays causal, M is the identity at initialization, and T-L reads only its own head."""
+    torch.manual_seed(0)
+    for transition, mixing in itertools.product(("t1", "tl"), ("m1", "m2", "m3", "m4")):
+        for arch in ({}, dict(norm="rmsnorm", mlp="swiglu", bias=False, pos_emb="rope")):
+            cfg = _config(variant="local", transition=transition, mixing=mixing, **arch)
+            model = MHPSModel(cfg)
+            ids = torch.randint(0, VOCAB, (2, 12))
+            model(ids, labels=ids).loss.backward()
+            assert all(p.grad is not None for p in model.parameters()), (transition, mixing)
+            model.eval()
+            perturbed = ids.clone()
+            perturbed[:, -1] = (ids[:, -1] + 1) % VOCAB
+            with torch.no_grad():
+                a, b = model(ids).logits, model(perturbed).logits
+            assert torch.allclose(a[:, :-1], b[:, :-1], atol=1e-5), f"future leaked ({transition}, {mixing})"
+
+            h_bar = torch.randn(2, 5, cfg.n_heads, cfg.head_dim)
+            with torch.no_grad():
+                assert torch.allclose(model.blocks[0].mixing(h_bar), h_bar), f"{mixing} is not the identity at init"
+
+
+def test_tl_reads_only_its_own_head() -> None:
+    torch.manual_seed(0)
+    cfg = _config(variant="local", transition="tl")  # identity mixing
+    block = MHPSLocalBlock(cfg, layer_idx=1).eval()
+    shape = (1, 6, cfg.n_heads, cfg.head_dim)
+    p = AttentionStreams(torch.randn(shape), torch.randn(shape), torch.randn(shape))
+    h = torch.randn(shape)
+    for perturb in ("k", "h"):
+        p2 = AttentionStreams(*(s.clone() for s in p))
+        h2 = h.clone()
+        (h2 if perturb == "h" else p2.k)[:, :, 0] += 1.0
+        with torch.no_grad():
+            p_out, out = block(p, h)
+            p_out2, out2 = block(p2, h2)
+        assert not torch.allclose(p_out.q[:, :, 0], p_out2.q[:, :, 0]), f"T-L ignores {perturb}"
+        assert torch.allclose(p_out.q[:, :, 1:], p_out2.q[:, :, 1:]), "T-L reads other heads"
+        assert torch.allclose(out[:, :, 1:], out2[:, :, 1:]), "heads interact outside of M"
+
+
+def test_mixings_after_training_starts() -> None:
+    """Once their parameters move away from the init, M1-M4 route information across heads,
+    and M2's shuffle hands group i of head j to head i."""
+    torch.manual_seed(0)
+    from mhps.mixing import build_mixing
+
+    cfg = _config(variant="local", mixing="m2", n_heads=4, d_model=32)  # d = 8, groups of 2 channels
+    h_bar = torch.randn(2, 5, 4, 8)
+    changed = h_bar.clone()
+    changed[:, :, 0] += 1.0
+    for name in ("m1", "m2", "m3", "m4"):
+        mixing = build_mixing(_config(variant="local", mixing=name), 1)
+        with torch.no_grad():
+            for param in mixing.parameters():
+                param.add_(torch.randn_like(param) * 0.5)
+            assert not torch.allclose(mixing(changed)[:, :, 1:], mixing(h_bar)[:, :, 1:]), f"{name} does not mix"
+
+    m2 = build_mixing(cfg, 1)
+    with torch.no_grad():
+        m2.proj.weight.copy_(torch.eye(8).expand(4, 8, 8))  # (Π H̄)_i W = (Π H̄)_i
+        shuffled = m2(h_bar) - h_bar
+    for i, j in itertools.product(range(4), range(4)):
+        assert torch.allclose(shuffled[:, :, i, 2 * j : 2 * j + 2], h_bar[:, :, j, 2 * i : 2 * i + 2], atol=1e-6), (i, j)
+
+
+def test_local_parameter_counts() -> None:
+    d_model, n_heads, head_dim, n_layers = 32, 4, 8, 2
+
+    def extra(**kw) -> int:
+        base = MHPSModel(_config(variant="local")).num_parameters()
+        return MHPSModel(_config(variant="local", **kw)).num_parameters() - base
+
+    t1 = n_heads * (head_dim * 3 * head_dim + 3 * head_dim) + 2 * d_model
+    tl = n_heads * (4 * head_dim * 3 * head_dim + 3 * head_dim) + 2 * 4 * d_model
+    assert extra(transition="t1") == n_layers * t1
+    assert extra(transition="tl") == n_layers * tl
+    assert extra(mixing="m1") == n_layers * n_heads**2
+    assert extra(mixing="m2") == n_layers * n_heads * (head_dim**2 + head_dim)
+    assert extra(mixing="m3") == n_layers * 3 * (head_dim**2 + head_dim)
+    assert extra(mixing="m4") == n_layers * (d_model**2 + d_model)
 
 
 def test_initial_hidden_is_zero_with_variant_shape() -> None:
@@ -346,9 +422,9 @@ def test_config_validation() -> None:
     _expect_raises(ValueError, lambda: _config(h0="mlp"))  # needs init="mlp_based"
     _expect_raises(ValueError, lambda: _config(init="mlp_based", stream_pos=False))  # needs h0="mlp"
     _expect_raises(ValueError, lambda: _config(init="mlp_based", h0="mlp", h0_activation="swish"))
-    _expect_raises(ValueError, lambda: _config(h0="mlp"))  # needs init="mlp_based"
-    _expect_raises(ValueError, lambda: _config(init="mlp_based", stream_pos=False))  # needs h0="mlp"
-    _expect_raises(ValueError, lambda: _config(init="mlp_based", h0="mlp", h0_activation="swish"))
+    _expect_raises(ValueError, lambda: _config(pos_targets=("h",)))  # needs h0="mlp"
+    _expect_raises(ValueError, lambda: _config(pos_targets=("x",)))
+    _expect_raises(ValueError, lambda: _config(pos_targets=("v",), pos_emb="rope"))
 
 
 if __name__ == "__main__":

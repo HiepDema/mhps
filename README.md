@@ -158,16 +158,21 @@ choices:
 | `--init-mlp-hidden`, `--init-activations` | int; 3 of `gelu`, `silu`, `relu`, `tanh` | options of `mlp_based` |
 | `--h0`, `--h0-activation` | `zero` (default), `mlp`; activation (default `gelu`) | initial hidden stream: $H_0 = 0$, or $H_0 = \mathrm{MLP}_H(E[x]) + \mathrm{wpe}$ on the shared table (`mlp_based` only) |
 | `--no-stream-pos` | flag | add the learned position embedding to $H_0$ only, not to $S^Q_0, S^K_0, S^V_0$ (requires `--h0 mlp`) |
+| `--pos-targets` | subset of `h`, `q`, `k`, `v` | initial streams that receive the learned position embedding (overrides `--no-stream-pos`; needs `--pos-emb learned`) |
 | `--transition` | `identity`, `t1`, `t2`, `t3` (registered names) | transition function $\mathcal{T}$ |
 | `--t2-gate-rank`, `--t2-gate-bias` | int (default 64); float (default 2.0) | rank $k$ and initial bias of the T2 gate |
 | `--t3-alpha` | `static`, `dynamic` (default) | T3 stream-mixing matrix $\alpha$: learned per head, or token-dependent |
-| `--mixing` | `identity`, `m4` (registered names) | cross-head mixing $\mathcal{M}$ (`local` only); `m4`: $H_\ell = \overline{H}_\ell + \mathrm{Concat}_i(\overline{H}_{\ell,i}) W^M_\ell$, $W^M_\ell \in \mathbb{R}^{D\times D}$ zero-initialized |
+| `--mixing` | `identity`, `m1`, `m2`, `m3`, `m4` | cross-head mixing $\mathcal{M}$ (`local` only), all the identity at initialization: `m1` head-mixing matrix $\beta \in \mathbb{R}^{N\times N}$; `m2` channel shuffle + per-head $d\times d$ map (needs $N \mid d$); `m3` attention across the heads of each token; `m4` dense $D\times D$ map |
 
 T1, T2, and T3 are the MHPS-G designs of `mhps_design_proposals.tex`
 (`src/mhps/transitions/readout.py`). T2 and T3 require `--variant global`;
 T1 also runs with `--variant local`, where head $i$ reads only its own hidden
 stream, $S^r_{\ell-1,i} + \mathrm{Norm}(H_{\ell-1,i}) W^r_{\ell,i}$ with
-$W^r_{\ell,i} \in \mathbb{R}^{d\times d}$:
+$W^r_{\ell,i} \in \mathbb{R}^{d\times d}$. `tl` is the MHPS-L transition T-L,
+$S^r_{\ell-1,i} + [\mathrm{Norm}([S^Q|S^K|S^V|H]_{\ell-1,i}) W_{\ell,i}]^r$ with
+$W_{\ell,i} \in \mathbb{R}^{4d\times 3d}$. `scripts/sweep_mhpsl.sh` launches
+eight LLaMA-style MHPS-L runs (M1-M4 x two stream initializations), one per
+GPU in its own tmux session:
 
 | `--transition` | Update of $S^r_{\ell,i}$ |
 |---|---|

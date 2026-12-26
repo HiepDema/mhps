@@ -8,7 +8,7 @@ enters through the attention instead.
 
 With h0="mlp" (mlp_based only), the hidden stream also starts from the token,
 H_0 = MLP_H(E[x]) + wpe, instead of H_0 = 0; stream_pos=False then adds wpe to
-H_0 only.
+H_0 only, and pos_targets picks any subset of H_0, S^Q_0, S^K_0, S^V_0.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ class _StreamEmbedding(nn.Module):
         self.n_heads = config.n_heads
         self.max_seq_len = config.max_seq_len
         self.local = config.variant == "local"
-        self.stream_pos = config.stream_pos
+        self.pos_targets = config.position_targets
         self.wpe = nn.Embedding(config.max_seq_len, config.d_model) if config.pos_emb == "learned" else None
         self.drop = nn.Dropout(config.dropout)
 
@@ -51,9 +51,10 @@ class _StreamEmbedding(nn.Module):
             raise ValueError(f"sequence length {seq_len} exceeds max_seq_len {self.max_seq_len}")
         if self.wpe is not None:
             pos_emb = self.wpe(torch.arange(seq_len, device=q.device))  # (T, D)
-            if self.stream_pos:
-                q, k, v = q + pos_emb, k + pos_emb, v + pos_emb
-            if h is not None:
+            q = q + pos_emb if "q" in self.pos_targets else q
+            k = k + pos_emb if "k" in self.pos_targets else k
+            v = v + pos_emb if "v" in self.pos_targets else v
+            if h is not None and "h" in self.pos_targets:
                 h = h + pos_emb
         # (B, T, D) -> (B, T, N, d): N contiguous d-dimensional segments.
         q, k, v = (self.drop(s).unflatten(-1, (self.n_heads, -1)) for s in (q, k, v))

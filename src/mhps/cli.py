@@ -93,6 +93,10 @@ def add_model_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         "--no-stream-pos", dest="stream_pos", action="store_false",
         help="add the learned position embedding to H_0 only, not to S^Q_0, S^K_0, S^V_0 (requires --h0 mlp)",
     )
+    mhps.add_argument(
+        "--pos-targets", nargs="+", choices=("h", "q", "k", "v"),
+        help="initial streams that get the learned position embedding, e.g. 'v' or 'h' (overrides --no-stream-pos)",
+    )
     mhps.add_argument("--transition", choices=sorted(TRANSITIONS), default="identity", help="transition function T")
     mhps.add_argument("--mixing", choices=sorted(MIXINGS), default="identity", help="cross-head mixing M (local only)")
     mhps.add_argument("--t2-gate-rank", type=int, default=64, help="rank k of the T2 gate")
@@ -133,6 +137,7 @@ def config_from_args(args: argparse.Namespace) -> BaseLMConfig:
         h0=args.h0,
         h0_activation=args.h0_activation,
         stream_pos=args.stream_pos,
+        pos_targets=tuple(args.pos_targets) if args.pos_targets else None,
         transition=args.transition,
         mixing=args.mixing,
         t2_gate_rank=args.t2_gate_rank,
