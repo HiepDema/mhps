@@ -99,6 +99,8 @@ export HF_HOME=${HF_HOME:-$CACHE_DIR/huggingface}
 export MPLCONFIGDIR=${MPLCONFIGDIR:-$CACHE_DIR/matplotlib}
 export TIKTOKEN_CACHE_DIR=${TIKTOKEN_CACHE_DIR:-$CACHE_DIR/tiktoken}
 export TORCHINDUCTOR_CACHE_DIR=${TORCHINDUCTOR_CACHE_DIR:-$CACHE_DIR/torchinductor}
+export TRITON_HOME=${TRITON_HOME:-$CACHE_DIR}  # Triton (torch.compile) otherwise writes to ~/.triton
+export TRITON_CACHE_DIR=${TRITON_CACHE_DIR:-$CACHE_DIR/triton}
 
 # --- Helpers ------------------------------------------------------------------
 
