@@ -9,6 +9,7 @@
 #   BATCH_SIZE=4 GRAD_ACCUM=32 bash scripts/sweep_mhpsl.sh init2   # other micro-batch, same 131k tokens/step
 #   MAX_STEPS=3000 BATCH_SIZE=4 bash scripts/sweep_mhpsl.sh init2  # shorter runs (names end in -steps3000,
 #                                                    # compared against the baseline runs/medium-llama-steps3000)
+#   TRAIN_EXTRA=--compile bash scripts/sweep_mhpsl.sh init2      # extra train.py arguments (run names unchanged)
 #   bash scripts/sweep_mhpsl.sh stop [init1|init2]   # kill the tmux sessions and training of a set (default: both)
 #
 # Fixed: MHPS-L, T1, --arch llama (RMSNorm, SwiGLU, no biases, RoPE), D=2048,
@@ -66,6 +67,7 @@ case $SET in
 esac
 
 MAX_STEPS=${MAX_STEPS:-7500}
+TRAIN_EXTRA=${TRAIN_EXTRA:-}
 BATCH_SIZE=${BATCH_SIZE:-$DEFAULT_BATCH}
 GRAD_ACCUM=${GRAD_ACCUM:-$((128 / BATCH_SIZE))}
 if (( BATCH_SIZE * GRAD_ACCUM != 128 )); then
@@ -102,7 +104,7 @@ for i in "${!RUNS[@]}"; do
     delay=$((i * STAGGER))
     cmd="sleep $delay; cd '$REPO_DIR' && PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True RUN_TESTS=0 RUN_GPT2=0"
     cmd+=" PRESET=gpt2-medium MAX_STEPS=$MAX_STEPS BATCH_SIZE=$BATCH_SIZE GRAD_ACCUM=$GRAD_ACCUM GPU_MHPS=$gpu MODEL_ARGS='--arch llama'"
-    cmd+=" MHPS_ARGS='$BASE $init_args --mixing $mixing --ffn-mult $ffn' TRAIN_ARGS='--lr 3e-4 --min-lr 3e-5'"
+    cmd+=" MHPS_ARGS='$BASE $init_args --mixing $mixing --ffn-mult $ffn' TRAIN_ARGS='--lr 3e-4 --min-lr 3e-5 $TRAIN_EXTRA'"
     cmd+=" GPT2_NAME=$BASELINE MHPS_NAME=$name COMPARE_NAME=compare-$name"
     cmd+=" LOG_FILE='$REPO_DIR/run_experiment_$name.log' bash scripts/run_experiment.sh; exec bash"
 
