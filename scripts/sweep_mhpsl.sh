@@ -7,6 +7,8 @@
 #   GPUS="0 1 2 3 4 5 6 7" bash scripts/sweep_mhpsl.sh init1
 #   DRY_RUN=1 bash scripts/sweep_mhpsl.sh init1      # print the commands only
 #   BATCH_SIZE=4 GRAD_ACCUM=32 bash scripts/sweep_mhpsl.sh init2   # other micro-batch, same 131k tokens/step
+#   MAX_STEPS=3000 BATCH_SIZE=4 bash scripts/sweep_mhpsl.sh init2  # shorter runs (names end in -steps3000,
+#                                                    # compared against the baseline runs/medium-llama-steps3000)
 #   bash scripts/sweep_mhpsl.sh stop [init1|init2]   # kill the tmux sessions and training of a set (default: both)
 #
 # Fixed: MHPS-L, T1, --arch llama (RMSNorm, SwiGLU, no biases, RoPE), D=2048,
@@ -63,6 +65,7 @@ case $SET in
         ;;
 esac
 
+MAX_STEPS=${MAX_STEPS:-7500}
 BATCH_SIZE=${BATCH_SIZE:-$DEFAULT_BATCH}
 GRAD_ACCUM=${GRAD_ACCUM:-$((128 / BATCH_SIZE))}
 if (( BATCH_SIZE * GRAD_ACCUM != 128 )); then
@@ -77,6 +80,12 @@ if (( ${#gpus[@]} < ${#RUNS[@]} )); then
     exit 1
 fi
 BASE="--variant local --init $INIT --transition t1 --d-model 2048 --n-heads 16"
+# Another step budget means another LR schedule: such runs get their own names
+# (never resuming a 7500-step checkpoint) and their own baseline.
+STEPS_TAG="" BASELINE=medium-llama
+if (( MAX_STEPS != 7500 )); then
+    STEPS_TAG=-steps$MAX_STEPS BASELINE=medium-llama-steps$MAX_STEPS
+fi
 
 for i in "${!RUNS[@]}"; do
     read -r mixing init ffn <<< "${RUNS[$i]}"
@@ -87,14 +96,14 @@ for i in "${!RUNS[@]}"; do
         D) init_args="--h0 embed" init_tag=init1-HQKV-H0embed ;;
     esac
     M=$(echo "$mixing" | tr a-z A-Z)
-    name=medium-llama-RoPE-MHPSL-T1-$M-$init_tag-D2048-ffn$ffn
+    name=medium-llama-RoPE-MHPSL-T1-$M-$init_tag-D2048-ffn$ffn$STEPS_TAG
     session=mhpsl-$M-$init
     gpu=${gpus[$i]}
     delay=$((i * STAGGER))
     cmd="sleep $delay; cd '$REPO_DIR' && PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True RUN_TESTS=0 RUN_GPT2=0"
-    cmd+=" PRESET=gpt2-medium BATCH_SIZE=$BATCH_SIZE GRAD_ACCUM=$GRAD_ACCUM GPU_MHPS=$gpu MODEL_ARGS='--arch llama'"
+    cmd+=" PRESET=gpt2-medium MAX_STEPS=$MAX_STEPS BATCH_SIZE=$BATCH_SIZE GRAD_ACCUM=$GRAD_ACCUM GPU_MHPS=$gpu MODEL_ARGS='--arch llama'"
     cmd+=" MHPS_ARGS='$BASE $init_args --mixing $mixing --ffn-mult $ffn' TRAIN_ARGS='--lr 3e-4 --min-lr 3e-5'"
-    cmd+=" GPT2_NAME=medium-llama MHPS_NAME=$name COMPARE_NAME=compare-$name"
+    cmd+=" GPT2_NAME=$BASELINE MHPS_NAME=$name COMPARE_NAME=compare-$name"
     cmd+=" LOG_FILE='$REPO_DIR/run_experiment_$name.log' bash scripts/run_experiment.sh; exec bash"
 
     printf 'GPU %s  tmux %-12s  start +%4ss  runs/%s\n' "$gpu" "$session" "$delay" "$name"
