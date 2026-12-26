@@ -31,6 +31,8 @@ def describe(config: dict) -> str:
     desc = f"{variant} {config['init']} T={config['transition']}"
     if config["transition"] == "t3":
         desc += f" ({config['t3_alpha']})"
+    if config["variant"] == "local":
+        desc += f" M={config['mixing']}"
     return desc + rope + (" llama-style" if llama else "")
 
 

@@ -1,8 +1,12 @@
-"""MHPS-G transitions T1-T3: residual read-outs of the global hidden stream.
+"""Transitions T1-T3: residual read-outs of the hidden stream.
 
 All three read Norm(H_{l-1}) [W^Q | W^K | W^V] with one fused GEMM, mirroring
 GPT-2's ln_1 + c_attn, so MHPS-G + T1 is parameter-matched to the baseline
 (up to the three per-head stream LayerNorms of the attention).
+
+T1 also has an MHPS-L form, in which head i reads only its own local hidden
+stream: S^r_{l,i} = S^r_{l-1,i} + Norm(H_{l-1,i}) W^r_{l,i}, W^r_{l,i} in R^{d x d}
+(one batched GEMM over heads). T2 and T3 are MHPS-G only.
 """
 
 from __future__ import annotations
@@ -23,21 +27,35 @@ class _ReadOutTransition(Transition):
 
     def __init__(self, config: MHPSConfig, layer_idx: int, extra_features: int = 0) -> None:
         super().__init__(config, layer_idx)
-        d_model = config.d_model
-        self.ln_1 = build_norm(d_model, config)
-        self.c_attn = nn.Linear(d_model, 3 * d_model + extra_features, bias=config.bias)
+        n_heads, head_dim, d_model = config.n_heads, config.head_dim, config.d_model
+        if config.variant == "global":
+            self.ln_1 = build_norm(d_model, config)
+            self.c_attn = nn.Linear(d_model, 3 * d_model + extra_features, bias=config.bias)
+        else:  # head i reads only H_{l-1,i}
+            self.ln_1 = build_norm((n_heads, head_dim), config)
+            self.c_attn = HeadwiseLinear(n_heads, head_dim, 3 * head_dim + extra_features, bias=config.bias)
 
     def _split_roles(self, u: Tensor) -> Tensor:
         """(B, T, 3D) -> (B, T, 3, N, d); role r, head i is ``[:, :, r, i]``."""
         return u.unflatten(-1, (3, self.config.n_heads, self.config.head_dim))
 
+    def _read_roles(self, h_prev: Tensor) -> Tensor:
+        """Norm(H_{l-1}) W^{Q,K,V} as (B, T, 3, N, d), for either variant."""
+        u = self.c_attn(self.ln_1(h_prev))
+        if self.config.variant == "global":
+            return self._split_roles(u)
+        return u.unflatten(-1, (3, self.config.head_dim)).movedim(3, 2)  # (B, T, N, 3d) -> (B, T, 3, N, d)
+
 
 @register_transition("t1")
 class ResidualReadTransition(_ReadOutTransition):
-    """T1: S^r_{l,i} = S^r_{l-1,i} + [Norm(H_{l-1}) W^r_l]_i."""
+    """T1: S^r_{l,i} = S^r_{l-1,i} + [Norm(H_{l-1}) W^r_l]_i (MHPS-G),
+    or S^r_{l-1,i} + Norm(H_{l-1,i}) W^r_{l,i} (MHPS-L)."""
+
+    variants = ("global", "local")
 
     def forward(self, p_prev: AttentionStreams, h_prev: Tensor) -> AttentionStreams:
-        u = self._split_roles(self.c_attn(self.ln_1(h_prev)))
+        u = self._read_roles(h_prev)
         return AttentionStreams(*(s + du for s, du in zip(p_prev, u.unbind(2))))
 
 

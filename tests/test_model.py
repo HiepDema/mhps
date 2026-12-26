@@ -129,22 +129,62 @@ def test_causality() -> None:
 
 def test_local_heads_communicate_only_through_mixing() -> None:
     torch.manual_seed(0)
-    cfg = _config(variant="local", transition="_test_linear_read")  # identity mixing
-    block = MHPSLocalBlock(cfg, layer_idx=1).eval()
-    shape = (1, 6, cfg.n_heads, cfg.head_dim)
-    p = AttentionStreams(torch.randn(shape), torch.randn(shape), torch.randn(shape))
-    h = torch.randn(shape)
+    for transition in ("_test_linear_read", "t1"):  # identity mixing
+        cfg = _config(variant="local", transition=transition)
+        block = MHPSLocalBlock(cfg, layer_idx=1).eval()
+        shape = (1, 6, cfg.n_heads, cfg.head_dim)
+        p = AttentionStreams(torch.randn(shape), torch.randn(shape), torch.randn(shape))
+        h = torch.randn(shape)
 
-    p_perturbed = AttentionStreams(*(s.clone() for s in p))
-    p_perturbed.q[:, :, 0] += 1.0
-    h_perturbed = h.clone()
-    h_perturbed[:, :, 0] += 1.0
+        p_perturbed = AttentionStreams(*(s.clone() for s in p))
+        p_perturbed.q[:, :, 0] += 1.0
+        h_perturbed = h.clone()
+        h_perturbed[:, :, 0] += 1.0
 
+        with torch.no_grad():
+            p_out, out = block(p, h)
+            p_out_p, out_p = block(p_perturbed, h_perturbed)
+        assert not torch.allclose(out[:, :, 0], out_p[:, :, 0]), transition
+        assert torch.allclose(out[:, :, 1:], out_p[:, :, 1:]), f"heads interact outside of M ({transition})"
+        for s, s_p in zip(p_out, p_out_p):
+            assert torch.allclose(s[:, :, 1:], s_p[:, :, 1:]), f"T reads other heads ({transition})"
+
+
+def test_local_t1_with_m4() -> None:
+    """MHPS-L + T1 + M4: runs, stays causal, M4 is the identity at init and
+    then mixes heads; parameter counts follow the per-head T1 and the D x D W^M."""
+    torch.manual_seed(0)
+    for arch in ({}, dict(norm="rmsnorm", mlp="swiglu", bias=False, pos_emb="rope")):
+        cfg = _config(variant="local", transition="t1", mixing="m4", **arch)
+        model = MHPSModel(cfg)
+        ids = torch.randint(0, VOCAB, (2, 12))
+        out = model(ids, labels=ids)
+        out.loss.backward()
+        assert all(p.grad is not None for p in model.parameters())
+        model.eval()
+        perturbed = ids.clone()
+        perturbed[:, -1] = (ids[:, -1] + 1) % VOCAB
+        with torch.no_grad():
+            a, b = model(ids).logits, model(perturbed).logits
+        assert torch.allclose(a[:, :-1], b[:, :-1], atol=1e-5), "future token leaked into the past"
+
+    cfg = _config(variant="local", transition="t1", mixing="m4")
+    mixing = MHPSModel(cfg).blocks[0].mixing
+    h_bar = torch.randn(2, 5, cfg.n_heads, cfg.head_dim)
+    assert not mixing.proj.weight.any(), "W^M must start at zero after post_init"
+    assert torch.equal(mixing(h_bar), h_bar)
     with torch.no_grad():
-        _, out = block(p, h)
-        _, out_p = block(p_perturbed, h_perturbed)
-    assert not torch.allclose(out[:, :, 0], out_p[:, :, 0])
-    assert torch.allclose(out[:, :, 1:], out_p[:, :, 1:]), "heads interact outside of M"
+        mixing.proj.weight.normal_()
+        changed = h_bar.clone()
+        changed[:, :, 0] += 1.0
+        assert not torch.allclose(mixing(changed)[:, :, 1:], mixing(h_bar)[:, :, 1:]), "M4 does not mix heads"
+
+    d_model, n_heads, head_dim, n_layers = cfg.d_model, cfg.n_heads, cfg.head_dim, cfg.n_layers
+    base = MHPSModel(_config(variant="local")).num_parameters()
+    t1 = n_heads * (head_dim * 3 * head_dim + 3 * head_dim) + 2 * d_model  # c_attn + per-head ln_1
+    m4 = d_model * d_model + d_model
+    assert MHPSModel(_config(variant="local", transition="t1")).num_parameters() - base == n_layers * t1
+    assert MHPSModel(cfg).num_parameters() - base == n_layers * (t1 + m4)
 
 
 def test_initial_hidden_is_zero_with_variant_shape() -> None:
@@ -235,7 +275,7 @@ def test_config_validation() -> None:
     _expect_raises(ValueError, lambda: _config(init_activations=("gelu", "silu", "swish")))
     _expect_raises(ValueError, lambda: MHPSModel(_config(transition="missing")))
     _expect_raises(ValueError, lambda: MHPSModel(_config(variant="local", mixing="missing")))
-    for transition in ("t1", "t2", "t3"):
+    for transition in ("t2", "t3"):
         _expect_raises(ValueError, lambda: MHPSModel(_config(variant="local", transition=transition)))
     _expect_raises(ValueError, lambda: _config(t2_gate_rank=0))
     _expect_raises(ValueError, lambda: _config(t3_alpha="learned"))

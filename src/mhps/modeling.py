@@ -37,7 +37,8 @@ class CausalLM(nn.Module):
     def post_init(self) -> None:
         """GPT-2 initialization (nanoGPT): N(0, 0.02) for Linear and Embedding
         weights, zero biases, and N(0, 0.02 / sqrt(2L)) for residual projections
-        (parameters named ``*c_proj.weight``)."""
+        (parameters named ``*c_proj.weight``). Linear layers flagged with
+        ``zero_init = True`` start at zero (identity-initialized residual maps)."""
         self.apply(self._init_weights)
         residual_std = self.config.init_std / math.sqrt(2 * self.config.n_layers)
         for name, param in self.named_parameters():
@@ -47,7 +48,10 @@ class CausalLM(nn.Module):
     def _init_weights(self, module: nn.Module) -> None:
         std = self.config.init_std
         if isinstance(module, (nn.Linear, HeadwiseLinear)):
-            nn.init.normal_(module.weight, std=std)
+            if getattr(module, "zero_init", False):
+                nn.init.zeros_(module.weight)
+            else:
+                nn.init.normal_(module.weight, std=std)
             if module.bias is not None:
                 nn.init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding):

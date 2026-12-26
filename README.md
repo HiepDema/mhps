@@ -159,10 +159,13 @@ choices:
 | `--transition` | `identity`, `t1`, `t2`, `t3` (registered names) | transition function $\mathcal{T}$ |
 | `--t2-gate-rank`, `--t2-gate-bias` | int (default 64); float (default 2.0) | rank $k$ and initial bias of the T2 gate |
 | `--t3-alpha` | `static`, `dynamic` (default) | T3 stream-mixing matrix $\alpha$: learned per head, or token-dependent |
-| `--mixing` | registered names | cross-head mixing $\mathcal{M}$ (`local` only) |
+| `--mixing` | `identity`, `m4` (registered names) | cross-head mixing $\mathcal{M}$ (`local` only); `m4`: $H_\ell = \overline{H}_\ell + \mathrm{Concat}_i(\overline{H}_{\ell,i}) W^M_\ell$, $W^M_\ell \in \mathbb{R}^{D\times D}$ zero-initialized |
 
 T1, T2, and T3 are the MHPS-G designs of `mhps_design_proposals.tex`
-(`src/mhps/transitions/readout.py`) and require `--variant global`:
+(`src/mhps/transitions/readout.py`). T2 and T3 require `--variant global`;
+T1 also runs with `--variant local`, where head $i$ reads only its own hidden
+stream, $S^r_{\ell-1,i} + \mathrm{Norm}(H_{\ell-1,i}) W^r_{\ell,i}$ with
+$W^r_{\ell,i} \in \mathbb{R}^{d\times d}$:
 
 | `--transition` | Update of $S^r_{\ell,i}$ |
 |---|---|
