@@ -10,6 +10,7 @@
 #   MAX_STEPS=3000 BATCH_SIZE=4 bash scripts/sweep_mhpsl.sh init2  # shorter runs (names end in -steps3000,
 #                                                    # compared against the baseline runs/medium-llama-steps3000)
 #   TRAIN_EXTRA=--compile bash scripts/sweep_mhpsl.sh init2      # extra train.py arguments (run names unchanged)
+#   ONLY=M1-A GPUS=4 bash scripts/sweep_mhpsl.sh init2            # only some runs (e.g. on another node)
 #   bash scripts/sweep_mhpsl.sh stop [init1|init2]   # kill the tmux sessions and training of a set (default: both)
 #
 # Fixed: MHPS-L, T1, --arch llama (RMSNorm, SwiGLU, no biases, RoPE), D=2048,
@@ -74,6 +75,23 @@ case $SET in
         exit 1
         ;;
 esac
+
+# ONLY="M1-A M3-B" launches only these runs; GPUS then lists one GPU per selected
+# run. Use it on another node, where the tmux and process checks of this script
+# cannot see the runs that are already training on the first node.
+ONLY=${ONLY:-}
+if [[ -n $ONLY ]]; then
+    selected=()
+    for run in "${RUNS[@]}"; do
+        read -r mixing init _ <<< "$run"
+        [[ " $ONLY " == *" $(echo "$mixing" | tr a-z A-Z)-$init "* ]] && selected+=("$run")
+    done
+    if (( ${#selected[@]} == 0 )); then
+        echo "ONLY='$ONLY' matches no run of set $SET (names like M1-A, M4-B)" >&2
+        exit 1
+    fi
+    RUNS=("${selected[@]}")
+fi
 
 MAX_STEPS=${MAX_STEPS:-7500}
 TRAIN_EXTRA=${TRAIN_EXTRA:-}
