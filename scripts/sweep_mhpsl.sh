@@ -2,16 +2,17 @@
 # Launches 8 LLaMA-style MHPS-L runs, one per GPU, each in its own detached tmux
 # session, all compared against the medium-llama baseline (trained elsewhere).
 #
-#   bash scripts/sweep_mhpsl.sh                      # GPUs 0-7
+#   bash scripts/sweep_mhpsl.sh                      # launch on GPUs 0-7
 #   GPUS="0 1 2 3 4 5 6 7" bash scripts/sweep_mhpsl.sh
 #   DRY_RUN=1 bash scripts/sweep_mhpsl.sh            # print the commands only
+#   bash scripts/sweep_mhpsl.sh stop                 # kill every mhpsl-* tmux session and its training
 #
-# Fixed: MHPS-L, T1, init mlp_based (init 2), RMSNorm + SwiGLU + no biases,
-# learned position table instead of RoPE, D=2048, N=16, 24 layers,
-# 131k tokens/step (batch 2 x accum 64), lr 3e-4 -> 3e-5.
-# Varied: mixing M1-M4 x two stream initializations:
-#   A  init 2 for H, Q, K, V (H_0 = MLP_H(E[x]));  position embedding only in H_0
-#   B  init 2 for Q, K, V    (H_0 = 0);            position embedding only in V_0
+# Fixed: MHPS-L, T1, init mlp_based (init 2), --arch llama (RMSNorm, SwiGLU,
+# no biases, RoPE), D=2048, N=16, 24 layers, 131k tokens/step
+# (batch 2 x accum 64), lr 3e-4 -> 3e-5.
+# Varied: mixing M1-M4 x two initializations of the hidden stream:
+#   A  H_0 = MLP_H(E[x])  (init 2 for H, Q, K, V)
+#   B  H_0 = 0            (init 2 for Q, K, V)
 # The FFN width (--ffn-mult) keeps the transformer body at ~300M parameters
 # (medium-llama: 303.6M).
 #
@@ -21,11 +22,21 @@
 set -euo pipefail
 
 REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+if [[ ${1:-} == stop ]]; then
+    for session in $(tmux ls -F '#{session_name}' 2> /dev/null | grep '^mhpsl-' || true); do
+        tmux kill-session -t "$session" && echo "killed tmux session $session"
+    done
+    sleep 5
+    pkill -f "train.py.*--variant local.*--out-dir $REPO_DIR/runs/medium-llama-" && echo "killed leftover training processes" || true
+    exit 0
+fi
+
 read -r -a gpus <<< "${GPUS:-0 1 2 3 4 5 6 7}"
 STAGGER=${STAGGER:-60}
 DRY_RUN=${DRY_RUN:-0}
 
-BASE="--variant local --init mlp_based --transition t1 --d-model 2048 --n-heads 16 --pos-emb learned"
+BASE="--variant local --init mlp_based --transition t1 --d-model 2048 --n-heads 16"
 RUNS=(  # mixing  init  ffn-mult
     "m1 A 19" "m1 B 20"
     "m2 A 19" "m2 B 20"
@@ -40,14 +51,14 @@ fi
 for i in "${!RUNS[@]}"; do
     read -r mixing init ffn <<< "${RUNS[$i]}"
     if [[ $init == A ]]; then
-        init_args="--h0 mlp --pos-targets h"
-        init_tag=init2-HQKV-PEonlyH
+        init_args="--h0 mlp"
+        init_tag=init2-HQKV-H0mlp
     else
-        init_args="--pos-targets v"
-        init_tag=init2-QKV-H0zero-PEonlyV
+        init_args=""
+        init_tag=init2-QKV-H0zero
     fi
     M=$(echo "$mixing" | tr a-z A-Z)
-    name=medium-llama-learnedPE-MHPSL-T1-$M-$init_tag-D2048-ffn$ffn
+    name=medium-llama-RoPE-MHPSL-T1-$M-$init_tag-D2048-ffn$ffn
     session=mhpsl-$M-$init
     gpu=${gpus[$i]}
     delay=$((i * STAGGER))
@@ -61,7 +72,7 @@ for i in "${!RUNS[@]}"; do
     if [[ $DRY_RUN == 1 ]]; then
         echo "    $cmd"
     elif tmux has-session -t "$session" 2> /dev/null; then
-        echo "    skipped: tmux session $session already exists"
+        echo "    skipped: tmux session $session already exists (bash scripts/sweep_mhpsl.sh stop)"
     else
         env -u TMUX tmux new-session -d -s "$session" "$cmd"
     fi
