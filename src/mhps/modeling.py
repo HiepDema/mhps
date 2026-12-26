@@ -1,6 +1,6 @@
 """Base class shared by MHPS and the GPT-2 baseline.
 
-Weight initialization, the language-modeling loss, the final LayerNorm, the
+Weight initialization, the language-modeling loss, the final norm, the
 LM head, and parameter counting live here so both models use identical code.
 """
 
@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from .config import BaseLMConfig
-from .layers import HeadwiseLinear, LayerNorm
+from .layers import HeadwiseLinear, build_norm
 
 
 class CausalLMOutput(NamedTuple):
@@ -22,7 +22,7 @@ class CausalLMOutput(NamedTuple):
 
 
 class CausalLM(nn.Module):
-    """Holds the final LayerNorm (ln_f) and a bias-free LM head (not tied).
+    """Holds the final norm (ln_f) and a bias-free LM head (not tied).
 
     Subclasses build their embeddings and blocks in ``__init__``, call
     ``self.post_init()`` at the end, and implement ``hidden_states``.
@@ -31,7 +31,7 @@ class CausalLM(nn.Module):
     def __init__(self, config: BaseLMConfig) -> None:
         super().__init__()
         self.config = config
-        self.ln_f = LayerNorm(config.d_model, eps=config.norm_eps, bias=config.bias)
+        self.ln_f = build_norm(config.d_model, config)
         self.lm_head = nn.Linear(config.d_model, config.vocab_size, bias=False)
 
     def post_init(self) -> None:

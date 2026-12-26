@@ -2,7 +2,9 @@
 
 As in GPT-2, a learned position embedding wpe is added to the token
 representation. In MHPS a single wpe table is shared and added to each of
-S^Q_0, S^K_0, and S^V_0, followed by the GPT-2 embedding dropout.
+S^Q_0, S^K_0, and S^V_0, followed by the GPT-2 embedding dropout. With
+pos_emb="rope" there is no wpe (S^r_0 is the token term alone) and position
+enters through the attention instead.
 """
 
 from __future__ import annotations
@@ -28,21 +30,23 @@ class _StreamEmbedding(nn.Module):
         super().__init__()
         self.n_heads = config.n_heads
         self.max_seq_len = config.max_seq_len
-        self.wpe = nn.Embedding(config.max_seq_len, config.d_model)
+        self.wpe = nn.Embedding(config.max_seq_len, config.d_model) if config.pos_emb == "learned" else None
         self.drop = nn.Dropout(config.dropout)
 
     def _to_streams(self, q: Tensor, k: Tensor, v: Tensor) -> AttentionStreams:
         seq_len = q.shape[1]
         if seq_len > self.max_seq_len:
             raise ValueError(f"sequence length {seq_len} exceeds max_seq_len {self.max_seq_len}")
-        pos_emb = self.wpe(torch.arange(seq_len, device=q.device))  # (T, D)
+        if self.wpe is not None:
+            pos_emb = self.wpe(torch.arange(seq_len, device=q.device))  # (T, D)
+            q, k, v = q + pos_emb, k + pos_emb, v + pos_emb
         # (B, T, D) -> (B, T, N, d): N contiguous d-dimensional segments.
-        q, k, v = (self.drop(s + pos_emb).unflatten(-1, (self.n_heads, -1)) for s in (q, k, v))
+        q, k, v = (self.drop(s).unflatten(-1, (self.n_heads, -1)) for s in (q, k, v))
         return AttentionStreams(q, k, v)
 
 
 class DistinctEmbedding(_StreamEmbedding):
-    """init="distinct": S^r_{0,t} = E^r[x_t] + wpe[t], with a distinct table E^r per role."""
+    """init="distinct": S^r_{0,t} = E^r[x_t] (+ wpe[t]), with a distinct table E^r per role."""
 
     def __init__(self, config: MHPSConfig) -> None:
         super().__init__(config)
@@ -68,7 +72,7 @@ class RoleMLP(nn.Module):
 
 
 class MLPBasedEmbedding(_StreamEmbedding):
-    """init="mlp_based": S^r_{0,t} = MLP_r(E[x_t]) + wpe[t], one shared table and role-specific MLPs."""
+    """init="mlp_based": S^r_{0,t} = MLP_r(E[x_t]) (+ wpe[t]), one shared table and role-specific MLPs."""
 
     def __init__(self, config: MHPSConfig) -> None:
         super().__init__(config)

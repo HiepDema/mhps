@@ -116,6 +116,15 @@ Settings are environment variables (see the top of the script), e.g.
 `GPU_GPT2=0 GPU_MHPS=1` to train both runs in parallel on two GPUs,
 `SETUP_VENV=0` to use the active conda environment, or
 `MHPS_ARGS="--init mlp_based --transition t1"` for another MHPS design.
+Model arguments for both runs go in `MODEL_ARGS`; give such a pair its own
+`GPT2_NAME`, `MHPS_NAME`, and `COMPARE_NAME`, e.g. for a LLaMA-style baseline
+and MHPS built from the same components:
+
+```bash
+MODEL_ARGS="--arch llama" MHPS_ARGS="--init distinct --transition t1" \
+  GPT2_NAME=gpt2-mini-llama MHPS_NAME=gpt2-mini-mhps-distinct-t1-llama \
+  COMPARE_NAME=compare-llama bash scripts/run_experiment.sh
+```
 
 Metrics, all written to `<out-dir>/log.jsonl`:
 
@@ -141,6 +150,9 @@ choices:
 |---|---|---|
 | `--model` | `mhps`, `gpt2` | MHPS or the GPT-2 baseline |
 | `--preset` | `gpt2-mini`, `gpt2`, `gpt2-medium` | model size (override with `--d-model`, `--n-layers`, `--n-heads`) |
+| `--arch` | `gpt2` (default), `llama` | components of both models: LayerNorm, GELU MLP, biases, learned positions; or RMSNorm, SwiGLU (width $\frac{2}{3} \cdot 4D$), no biases, RoPE. With `--model gpt2 --arch llama` the baseline is a LLaMA-style Transformer |
+| `--norm`, `--mlp`, `--pos-emb`, `--no-bias` | `layernorm`, `rmsnorm`; `gelu`, `swiglu`; `learned`, `rope` | override single components of `--arch` |
+| `--rope-theta` | float (default 10000) | RoPE base; RoPE rotates the normalized Q and K in every layer and is never written into the persistent streams |
 | `--variant` | `global`, `local` | MHPS-G or MHPS-L |
 | `--init` | `distinct`, `mlp_based` | $E^Q, E^K, E^V$, or a shared embedding + $\mathrm{MLP}_Q, \mathrm{MLP}_K, \mathrm{MLP}_V$ |
 | `--init-mlp-hidden`, `--init-activations` | int; 3 of `gelu`, `silu`, `relu`, `tanh` | options of `mlp_based` |

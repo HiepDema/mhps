@@ -19,11 +19,15 @@ from typing import get_args
 
 from .baselines import GPT2Model
 from .config import (
+    ARCHS,
     DEFAULT_INIT_ACTIVATIONS,
     INIT_ACTIVATIONS,
     BaseLMConfig,
     GPT2Config,
     MHPSConfig,
+    MLPType,
+    Norm,
+    PosEmb,
     StreamInit,
     T3Alpha,
     Variant,
@@ -47,9 +51,23 @@ def add_model_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     shared.add_argument("--d-model", type=int, help="override the preset's D")
     shared.add_argument("--n-layers", type=int, help="override the preset's L")
     shared.add_argument("--n-heads", type=int, help="override the preset's N (1 = single-head MHPS)")
-    shared.add_argument("--ffn-mult", type=int, default=4, help="MLP hidden size = ffn_mult * D")
+    shared.add_argument("--ffn-mult", type=int, default=4, help="MLP hidden size = ffn_mult * D (2/3 of it for SwiGLU)")
     shared.add_argument("--dropout", type=float, default=0.0)
-    shared.add_argument("--no-bias", dest="bias", action="store_false", help="drop Linear/LayerNorm biases")
+
+    arch = parser.add_argument_group("components (shared by MHPS and the baseline; defaults from --arch)")
+    arch.add_argument(
+        "--arch", choices=list(ARCHS), default="gpt2",
+        help="gpt2: LayerNorm, GELU MLP, biases, learned positions; "
+        "llama: RMSNorm, SwiGLU, no biases, RoPE (with --model gpt2 the baseline is then a LLaMA-style Transformer)",
+    )
+    arch.add_argument("--norm", choices=get_args(Norm), help="override the --arch norm")
+    arch.add_argument("--mlp", choices=get_args(MLPType), help="override the --arch MLP")
+    arch.add_argument(
+        "--pos-emb", choices=get_args(PosEmb),
+        help="override the --arch positions: learned table added to the input, or rotary embedding of Q and K",
+    )
+    arch.add_argument("--rope-theta", type=float, default=10000.0, help="RoPE base (--pos-emb rope)")
+    arch.add_argument("--no-bias", dest="bias", action="store_const", const=False, help="drop Linear/LayerNorm biases")
 
     mhps = parser.add_argument_group("MHPS (ignored with --model gpt2)")
     mhps.add_argument(
@@ -82,12 +100,17 @@ def config_from_args(args: argparse.Namespace) -> BaseLMConfig:
     for key in ("d_model", "n_layers", "n_heads"):
         if getattr(args, key) is not None:
             sizes[key] = getattr(args, key)
+    components = dict(ARCHS[args.arch])
+    for key in components:  # explicit --norm / --mlp / --pos-emb / --no-bias win over --arch
+        if getattr(args, key) is not None:
+            components[key] = getattr(args, key)
     shared = dict(
         vocab_size=args.vocab_size,
         max_seq_len=args.max_seq_len,
+        rope_theta=args.rope_theta,
         ffn_mult=args.ffn_mult,
-        bias=args.bias,
         dropout=args.dropout,
+        **components,
         **sizes,
     )
     if args.model == "gpt2":

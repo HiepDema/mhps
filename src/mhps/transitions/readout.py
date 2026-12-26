@@ -11,7 +11,7 @@ import torch
 from torch import Tensor, nn
 
 from ..config import MHPSConfig
-from ..layers import HeadwiseLinear, LayerNorm
+from ..layers import HeadwiseLinear, build_norm
 from ..state import AttentionStreams
 from .base import Transition, register_transition
 
@@ -24,7 +24,7 @@ class _ReadOutTransition(Transition):
     def __init__(self, config: MHPSConfig, layer_idx: int, extra_features: int = 0) -> None:
         super().__init__(config, layer_idx)
         d_model = config.d_model
-        self.ln_1 = LayerNorm(d_model, eps=config.norm_eps, bias=config.bias)
+        self.ln_1 = build_norm(d_model, config)
         self.c_attn = nn.Linear(d_model, 3 * d_model + extra_features, bias=config.bias)
 
     def _split_roles(self, u: Tensor) -> Tensor:

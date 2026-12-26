@@ -10,7 +10,18 @@ from __future__ import annotations
 from dataclasses import dataclass, fields
 from typing import Literal
 
+PosEmb = Literal["learned", "rope"]
+Norm = Literal["layernorm", "rmsnorm"]
+MLPType = Literal["gelu", "swiglu"]
 Variant = Literal["global", "local"]
+
+# Component sets shared by MHPS and the baseline Transformer (--arch).
+# "llama" is LLaMA / Qwen without GQA and the Qwen QKV bias: pre-RMSNorm,
+# SwiGLU, RoPE, no biases, untied LM head.
+ARCHS: dict[str, dict] = {
+    "gpt2": dict(norm="layernorm", mlp="gelu", bias=True, pos_emb="learned"),
+    "llama": dict(norm="rmsnorm", mlp="swiglu", bias=False, pos_emb="rope"),
+}
 StreamInit = Literal["distinct", "mlp_based"]
 T3Alpha = Literal["static", "dynamic"]
 
@@ -26,9 +37,16 @@ class BaseLMConfig:
     d_model: int = 768  # D (n_embd)
     n_layers: int = 12  # L (n_layer)
     n_heads: int = 12  # N (n_head)
-    max_seq_len: int = 1024  # n_ctx / block_size: size of the learned position table
+    max_seq_len: int = 1024  # n_ctx / block_size: size of the position table
 
-    ffn_mult: int = 4  # MLP hidden size = ffn_mult * D
+    # "learned" -> GPT-2 position table wpe added to the input
+    # "rope"    -> no wpe; rotary embedding of the (normalized) queries and keys in every layer
+    pos_emb: PosEmb = "learned"
+    rope_theta: float = 10000.0
+
+    norm: Norm = "layernorm"  # "rmsnorm": LLaMA RMSNorm (no bias) everywhere a LayerNorm would be
+    mlp: MLPType = "gelu"  # "swiglu": LLaMA gated MLP with hidden size 2/3 * ffn_mult * D
+    ffn_mult: int = 4  # MLP hidden size = ffn_mult * D (GELU)
     bias: bool = True  # biases in Linear layers and LayerNorms, as in GPT-2
     norm_eps: float = 1e-5
     dropout: float = 0.0
@@ -39,6 +57,14 @@ class BaseLMConfig:
             raise ValueError(
                 f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})"
             )
+        if self.norm not in ("layernorm", "rmsnorm"):
+            raise ValueError(f"norm must be 'layernorm' or 'rmsnorm', got {self.norm!r}")
+        if self.mlp not in ("gelu", "swiglu"):
+            raise ValueError(f"mlp must be 'gelu' or 'swiglu', got {self.mlp!r}")
+        if self.pos_emb not in ("learned", "rope"):
+            raise ValueError(f"pos_emb must be 'learned' or 'rope', got {self.pos_emb!r}")
+        if self.pos_emb == "rope" and self.head_dim % 2 != 0:
+            raise ValueError(f"RoPE needs an even head_dim, got {self.head_dim}")
 
     @property
     def head_dim(self) -> int:
@@ -47,7 +73,14 @@ class BaseLMConfig:
 
     @property
     def ffn_hidden_dim(self) -> int:
-        """Hidden size of the MLP on a D-dimensional stream."""
+        """Hidden size of the MLP on a D-dimensional stream.
+
+        SwiGLU has three matrices instead of two, so as in LLaMA its width is
+        2/3 of the GELU width (rounded up to a multiple of 64), which keeps the
+        MLP parameter count close to GPT-2's.
+        """
+        if self.mlp == "swiglu":
+            return -(-2 * self.ffn_mult * self.d_model // 3 // 64) * 64
         return self.ffn_mult * self.d_model
 
 
@@ -77,7 +110,7 @@ class MHPSConfig(BaseLMConfig):
     # Stream initialization (Section "Streams Initialization").
     # "distinct"  -> three distinct embedding tables E^Q, E^K, E^V
     # "mlp_based" -> one shared embedding table followed by MLP_Q, MLP_K, MLP_V
-    # In both cases the learned position embedding is added to every stream.
+    # In both cases a learned position embedding (pos_emb="learned") is added to every stream.
     init: StreamInit = "distinct"
     init_mlp_hidden: int | None = None  # "mlp_based" only; defaults to d_model
     init_activations: tuple[str, str, str] = DEFAULT_INIT_ACTIVATIONS  # "mlp_based" only

@@ -22,13 +22,16 @@ from pathlib import Path
 
 
 def describe(config: dict) -> str:
+    # Runs from before --arch / --pos-emb have no such keys and are GPT-2 style.
+    llama = (config.get("norm"), config.get("mlp"), config.get("pos_emb")) == ("rmsnorm", "swiglu", "rope")
+    rope = " RoPE" if config.get("pos_emb") == "rope" and not llama else ""
     if config["class"] == "GPT2Config":
-        return "GPT-2"
+        return ("LLaMA" if llama else "GPT-2") + rope
     variant = "MHPS-G" if config["variant"] == "global" else "MHPS-L"
     desc = f"{variant} {config['init']} T={config['transition']}"
     if config["transition"] == "t3":
         desc += f" ({config['t3_alpha']})"
-    return desc
+    return desc + rope + (" llama-style" if llama else "")
 
 
 def load_run(run_dir: Path) -> dict:

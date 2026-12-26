@@ -49,13 +49,15 @@ def _log(out_dir: Path) -> list[dict]:
     return [json.loads(line) for line in (out_dir / "log.jsonl").read_text().splitlines()]
 
 
-def test_train_gpt2_and_mhps_mlp_based() -> None:
+def test_train_baselines_and_mhps() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         _write_data(tmp)
         for name, model_args in (
             ("gpt2", ["--model", "gpt2"]),
             ("mhps", ["--model", "mhps", "--init", "mlp_based", "--transition", "t3"]),
+            ("llama", ["--model", "gpt2", "--arch", "llama"]),
+            ("mhps-llama", ["--model", "mhps", "--arch", "llama", "--init", "distinct", "--transition", "t1"]),
         ):
             out = tmp / name
             val_loss = _run([*model_args, *TINY, "--data-dir", str(tmp), "--out-dir", str(out), "--max-steps", "4"])
@@ -70,7 +72,7 @@ def test_train_gpt2_and_mhps_mlp_based() -> None:
             assert {"test_loss", "test_ppl", "test_acc"} <= rows[-1].keys(), "missing final test evaluation"
             assert np.isfinite(val_loss), name
             run = json.loads((out / "run.json").read_text())
-            assert run["config"]["class"] == ("GPT2Config" if name == "gpt2" else "MHPSConfig")
+            assert run["config"]["class"] == ("MHPSConfig" if name.startswith("mhps") else "GPT2Config")
             assert 0 < run["flops_per_token_forward"] < run["flops_per_token_train"]
             assert trains[-1]["flops"] == 4 * run["tokens_per_step"] * run["flops_per_token_train"]
             assert (out / "ckpt.pt").exists()
@@ -130,16 +132,17 @@ def test_split_writer_follows_the_ratios() -> None:
 
 
 def test_resume_matches_an_uninterrupted_run() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
-        _write_data(tmp)
-        argv = ["--init", "mlp_based", "--transition", "t1", *TINY, "--data-dir", str(tmp)]
-        full = _run([*argv, "--out-dir", str(tmp / "full"), "--max-steps", "4"])
-        _run([*argv, "--out-dir", str(tmp / "split"), "--max-steps", "2"])
-        resumed = _run([*argv, "--out-dir", str(tmp / "split"), "--max-steps", "4", "--resume"])
-        assert abs(full - resumed) < 1e-5, (full, resumed)
-        val_steps = [r["step"] for r in _log(tmp / "split") if "val_loss" in r]
-        assert val_steps == [0, 2, 4], "a resumed run must not re-evaluate its checkpoint step"
+    for model_args in (["--init", "mlp_based", "--transition", "t1"], ["--arch", "llama", "--transition", "t1"]):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            _write_data(tmp)
+            argv = [*model_args, *TINY, "--data-dir", str(tmp)]
+            full = _run([*argv, "--out-dir", str(tmp / "full"), "--max-steps", "4"])
+            _run([*argv, "--out-dir", str(tmp / "split"), "--max-steps", "2"])
+            resumed = _run([*argv, "--out-dir", str(tmp / "split"), "--max-steps", "4", "--resume"])
+            assert abs(full - resumed) < 1e-5, (model_args, full, resumed)
+            val_steps = [r["step"] for r in _log(tmp / "split") if "val_loss" in r]
+            assert val_steps == [0, 2, 4], "a resumed run must not re-evaluate its checkpoint step"
 
 
 def test_existing_run_is_not_overwritten() -> None:

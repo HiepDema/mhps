@@ -25,6 +25,9 @@
 #   TRAIN_TOKENS=200000000 MAX_STEPS=1500 bash run_experiment.sh   # shorter experiment
 #   BATCH_SIZE=4 GRAD_ACCUM=32 bash run_experiment.sh               # GPU with less memory, same tokens/step
 #   GPU_GPT2=0 GPU_MHPS=1 bash run_experiment.sh                    # both runs in parallel on two GPUs
+#   GPU_GPT2=1 GPU_MHPS=1 PARALLEL=1 bash run_experiment.sh         # both runs in parallel on one GPU
+#   MODEL_ARGS="--arch llama" GPT2_NAME=gpt2-mini-llama MHPS_NAME=gpt2-mini-mhps-distinct-t1-llama \
+#     MHPS_ARGS="--init distinct --transition t1" COMPARE_NAME=compare-llama bash run_experiment.sh   # LLaMA-style pair
 #   SETUP_VENV=0 bash run_experiment.sh                             # use the active (e.g. conda) environment
 #   TORCH_INDEX_URL=https://download.pytorch.org/whl/cu118 bash run_experiment.sh   # older CUDA driver
 set -euo pipefail
@@ -79,6 +82,8 @@ MAX_STEPS=${MAX_STEPS:-7500}
 TRAIN_ARGS=${TRAIN_ARGS:-}         # extra training arguments for both runs, e.g. "--compile --lr 1e-3"
 GPU_GPT2=${GPU_GPT2:-0}
 GPU_MHPS=${GPU_MHPS:-0}
+PARALLEL=${PARALLEL:-auto}         # auto: in parallel iff GPU_GPT2 != GPU_MHPS; 1: also on one GPU; 0: never
+COMPARE_NAME=${COMPARE_NAME:-compare}  # writes $RUNS_DIR/$COMPARE_NAME.{txt,png}
 
 LOG_FILE=${LOG_FILE:-$PWD/run_experiment_$(date +%Y%m%d_%H%M%S).log}
 
@@ -260,7 +265,10 @@ train_run() {  # train_run NAME GPU TRAIN_PY_ARGS...
 
 GPT2_CMD=(--model gpt2 "${COMMON[@]}")
 MHPS_CMD=(--model mhps ${mhps_extra[@]+"${mhps_extra[@]}"} "${COMMON[@]}")
-if [[ $GPU_GPT2 != "$GPU_MHPS" ]]; then
+if [[ $PARALLEL == auto ]]; then
+    [[ $GPU_GPT2 != "$GPU_MHPS" ]] && PARALLEL=1 || PARALLEL=0
+fi
+if [[ $PARALLEL == 1 ]]; then
     log "training both runs in parallel (GPU $GPU_GPT2 and GPU $GPU_MHPS)"
     train_run "$GPT2_NAME" "$GPU_GPT2" "${GPT2_CMD[@]}" &
     gpt2_pid=$!
@@ -279,11 +287,11 @@ fi
 
 step "6/6 comparison"
 "$PY" scripts/compare_runs.py "$RUNS_DIR/$GPT2_NAME" "$RUNS_DIR/$MHPS_NAME" \
-    --plot "$RUNS_DIR/compare.png" | tee "$RUNS_DIR/compare.txt"
+    --plot "$RUNS_DIR/$COMPARE_NAME.png" | tee "$RUNS_DIR/$COMPARE_NAME.txt"
 
 echo
 log "done"
-log "  tables:  $RUNS_DIR/compare.txt"
-log "  curves:  $RUNS_DIR/compare.png"
+log "  tables:  $RUNS_DIR/$COMPARE_NAME.txt"
+log "  curves:  $RUNS_DIR/$COMPARE_NAME.png"
 log "  runs:    $RUNS_DIR/$GPT2_NAME, $RUNS_DIR/$MHPS_NAME (log.jsonl, run.json, ckpt.pt, train.out)"
 log "  log:     $LOG_FILE"

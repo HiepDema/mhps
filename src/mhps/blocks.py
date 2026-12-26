@@ -9,7 +9,7 @@ from __future__ import annotations
 from torch import Tensor, nn
 
 from .config import MHPSConfig
-from .layers import MLP, HeadwiseLinear, HeadwiseMLP, LayerNorm, StreamAttention
+from .layers import MLP, HeadwiseLinear, HeadwiseMLP, StreamAttention, build_norm
 from .mixing import build_mixing
 from .state import AttentionStreams
 from .transitions import build_transition
@@ -30,8 +30,8 @@ class MHPSGlobalBlock(nn.Module):
         self.transition = build_transition(config, layer_idx)
         self.attn = StreamAttention(config)
         self.c_proj = nn.Linear(d_model, d_model, bias=config.bias)  # W^O
-        self.ln_2 = LayerNorm(d_model, eps=config.norm_eps, bias=config.bias)
-        self.mlp = MLP(d_model, config.ffn_hidden_dim, bias=config.bias)
+        self.ln_2 = build_norm(d_model, config)
+        self.mlp = MLP(d_model, config.ffn_hidden_dim, bias=config.bias, gated=config.mlp == "swiglu")
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(self, p_prev: AttentionStreams, h_prev: Tensor) -> tuple[AttentionStreams, Tensor]:
@@ -58,8 +58,10 @@ class MHPSLocalBlock(nn.Module):
         self.transition = build_transition(config, layer_idx)
         self.attn = StreamAttention(config)
         self.c_proj = HeadwiseLinear(n_heads, head_dim, head_dim, bias=config.bias)  # W^O_{l,i}
-        self.ln_2 = LayerNorm((n_heads, head_dim), eps=config.norm_eps, bias=config.bias)
-        self.mlp = HeadwiseMLP(n_heads, head_dim, config.headwise_ffn_hidden_dim, bias=config.bias)
+        self.ln_2 = build_norm((n_heads, head_dim), config)
+        self.mlp = HeadwiseMLP(
+            n_heads, head_dim, config.headwise_ffn_hidden_dim, bias=config.bias, gated=config.mlp == "swiglu"
+        )
         self.mixing = build_mixing(config, layer_idx)
         self.dropout = nn.Dropout(config.dropout)
 
