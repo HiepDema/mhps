@@ -6,6 +6,7 @@
 #   bash scripts/sweep_mhpsl.sh init1                # set init1 on GPUs 0-7 (tmux mhpsl-M*-C, mhpsl-M*-D)
 #   GPUS="0 1 2 3 4 5 6 7" bash scripts/sweep_mhpsl.sh init1
 #   DRY_RUN=1 bash scripts/sweep_mhpsl.sh init1      # print the commands only
+#   BATCH_SIZE=4 GRAD_ACCUM=32 bash scripts/sweep_mhpsl.sh init2   # other micro-batch, same 131k tokens/step
 #   bash scripts/sweep_mhpsl.sh stop [init1|init2]   # kill the tmux sessions and training of a set (default: both)
 #
 # Fixed: MHPS-L, T1, --arch llama (RMSNorm, SwiGLU, no biases, RoPE), D=2048,
@@ -18,6 +19,10 @@
 #     D  H_0 = E^H[x]        (init 1 for H, Q, K, V: a fourth embedding table)
 # The FFN width (--ffn-mult) keeps the transformer body at ~300M parameters
 # (medium-llama: 303.6M).
+#
+# Runs with a checkpoint resume from it, so a set can be stopped and launched
+# again, e.g. with a larger micro-batch (progress since the last checkpoint,
+# saved every 250 steps, is lost).
 #
 # Sessions start STAGGER seconds apart so that the scripts do not run git pull
 # at the same time. Each session stays open when its run ends; output is also
@@ -45,11 +50,11 @@ fi
 SET=${1:-init2}
 case $SET in
     init2)
-        INIT=mlp_based BATCH_SIZE=2 GRAD_ACCUM=64
+        INIT=mlp_based DEFAULT_BATCH=2
         RUNS=("m1 A 19" "m1 B 20" "m2 A 19" "m2 B 20" "m3 A 19" "m3 B 20" "m4 A 11" "m4 B 12")  # mixing init ffn-mult
         ;;
     init1)
-        INIT=distinct BATCH_SIZE=1 GRAD_ACCUM=128
+        INIT=distinct DEFAULT_BATCH=1
         RUNS=("m1 C 22" "m1 D 22" "m2 C 22" "m2 D 22" "m3 C 22" "m3 D 22" "m4 C 14" "m4 D 14")
         ;;
     *)
@@ -58,6 +63,12 @@ case $SET in
         ;;
 esac
 
+BATCH_SIZE=${BATCH_SIZE:-$DEFAULT_BATCH}
+GRAD_ACCUM=${GRAD_ACCUM:-$((128 / BATCH_SIZE))}
+if (( BATCH_SIZE * GRAD_ACCUM != 128 )); then
+    echo "BATCH_SIZE x GRAD_ACCUM must be 128 (131k tokens/step, like every other medium run)" >&2
+    exit 1
+fi
 read -r -a gpus <<< "${GPUS:-0 1 2 3 4 5 6 7}"
 STAGGER=${STAGGER:-60}
 DRY_RUN=${DRY_RUN:-0}
