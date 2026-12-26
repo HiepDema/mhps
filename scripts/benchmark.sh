@@ -7,16 +7,23 @@
 #   GPU=5 bash scripts/benchmark.sh                  # LLaMA, MHPS-G distinct T1, distinct T2
 #   GPU=5 BATCH_SIZE=4 bash scripts/benchmark.sh     # if the largest model runs out of memory
 #   GPU=5 NO_COMPILE=1 bash scripts/benchmark.sh     # eager mode
+#   GPU=5 OUT_ROOT=/tmp/bench bash scripts/benchmark.sh   # as a user who cannot write to the checkout
 #
 # The GPU must be idle: another process on it slows every model down by an
-# unknown amount. Runs go to runs/bench-<model>-b<batch>[-eager] (checkpoints are
-# deleted) and the tables to runs/compare-bench-b<batch>[-eager].txt.
+# unknown amount. Runs go to $RUNS_DIR/bench-<model>-b<batch>[-eager] (checkpoints
+# are deleted) and the tables to $RUNS_DIR/compare-bench-b<batch>[-eager].txt.
+# With OUT_ROOT, runs and compile caches go to $OUT_ROOT/runs and $OUT_ROOT/cache.
 set -euo pipefail
 
 REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$REPO_DIR"
 PY=$REPO_DIR/.venv/bin/python
-CACHE_DIR=$REPO_DIR/.cache
+OUT_ROOT=${OUT_ROOT:-}
+RUNS_DIR=${OUT_ROOT:+$OUT_ROOT/runs}
+RUNS_DIR=${RUNS_DIR:-runs}
+CACHE_DIR=${OUT_ROOT:+$OUT_ROOT/cache}
+CACHE_DIR=${CACHE_DIR:-$REPO_DIR/.cache}
+mkdir -p "$RUNS_DIR" "$CACHE_DIR"
 
 GPU=${GPU:-0}
 BATCH_SIZE=${BATCH_SIZE:-8}
@@ -41,7 +48,7 @@ if [[ $NO_COMPILE == 1 ]]; then
 else
     py_ver=$("$PY" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
     py_arch=$("$PY" -c 'import sysconfig; print(sysconfig.get_config_var("MULTIARCH") or "")')
-    pydev=$CACHE_DIR/pydev/usr/include
+    pydev=$REPO_DIR/.cache/pydev/usr/include  # unpacked by run_experiment.sh; only read here
     if [[ -f $pydev/python$py_ver/Python.h ]]; then
         export C_INCLUDE_PATH=$pydev/python$py_ver:$pydev/$py_arch/python$py_ver:$pydev${C_INCLUDE_PATH:+:$C_INCLUDE_PATH}
     fi
@@ -56,7 +63,7 @@ fi
 dirs=()
 for entry in "${MODELS[@]}"; do
     name=${entry%%|*} model_args=${entry#*|}
-    out=runs/bench-$name-b$BATCH_SIZE$suffix
+    out=$RUNS_DIR/bench-$name-b$BATCH_SIZE$suffix
     rm -rf "$out"
     echo "=== $name on GPU $GPU: micro-batch $BATCH_SIZE x $GRAD_ACCUM, $STEPS steps -> $out"
     # Evaluate (and benchmark inference) only at the first and the last step.
@@ -71,5 +78,5 @@ for entry in "${MODELS[@]}"; do
 done
 
 if (( ${#dirs[@]} > 0 )); then
-    "$PY" scripts/compare_runs.py "${dirs[@]}" | tee "runs/compare-bench-b$BATCH_SIZE$suffix.txt"
+    "$PY" scripts/compare_runs.py "${dirs[@]}" | tee "$RUNS_DIR/compare-bench-b$BATCH_SIZE$suffix.txt"
 fi
